@@ -101,8 +101,11 @@ class FakeGitHub:
             "portable.yml": {"id": 20, "head_sha": HEAD, "head_branch": "main", "event": "push",
                              "status": "completed", "conclusion": "success"},
         }
-        self.jobs = {10: ["source", "decky / decky", "package (deb)", "package (rpm)",
-                          "package (arch)", "bundle"], 20: ["appimage"]}
+        self.jobs = {10: ["source", "decky / decky (22)", "decky / decky (24)",
+                          "package (deb)", "package (rpm)", "package (arch)", "bundle"],
+                     20: ["appimage"]}
+        self.failed_jobs = set()
+        self.matrix_comparisons = {}
         self.reset_artifacts()
         self.acceptance_record = {
             "schema_version": 1, "release_tag": "v0.30.0", "source_commit": HEAD,
@@ -160,7 +163,8 @@ class FakeGitHub:
             return iter([copy.deepcopy(self.runs[workflow])] if workflow in self.runs else [])
         run = int(path.split("/")[2])
         if "/jobs" in path:
-            return iter({"name": name, "status": "completed", "conclusion": "success"}
+            return iter({"name": name, "status": "completed",
+                         "conclusion": "failure" if name in self.failed_jobs else "success"}
                         for name in self.jobs[run])
         if path.endswith("/artifacts"):
             return iter(copy.deepcopy(self.artifacts[run]))
@@ -188,6 +192,8 @@ class FakeGitHub:
             return copy.deepcopy(self.tags[path.split("/")[-1]])
         if path.startswith("compare/"):
             left, right = path.removeprefix("compare/").split("...")
+            if right == channels.DECKY_MATRIX_START:
+                return {"status": self.matrix_comparisons.get(left, "behind")}
             order = {OLD: 0, HEAD: 1, NEW: 2}
             return {"status": "ahead" if order[right] > order[left] else "behind"}
         if method == "GET" and path.startswith("releases/tags/"):
@@ -309,11 +315,41 @@ class PublicationTests(unittest.TestCase):
                 if defect == "sha":
                     github.runs["packages.yml"]["head_sha"] = OLD
                 elif defect == "job":
-                    github.jobs[10].remove("decky / decky")
+                    github.jobs[10].remove("decky / decky (22)")
                 else:
                     github.runs["packages.yml"]["conclusion"] = "failure"
                 with self.assertRaises(channels.InvalidChannel):
                     self.execute(github)
+                self.assertEqual(github.mutations, [])
+
+    def test_each_matrix_job_is_required_and_must_succeed(self):
+        for name in ("decky / decky (22)", "decky / decky (24)"):
+            with self.subTest(name=name):
+                github = FakeGitHub()
+                github.jobs[10].remove(name)
+                github.jobs[10].append("decky / decky")
+                with self.assertRaisesRegex(channels.InvalidChannel, "Missing required jobs"):
+                    self.execute(github, dry_run=True)
+                github.jobs[10].append(name)
+                github.failed_jobs.add(name)
+                with self.assertRaisesRegex(channels.InvalidChannel, "Unsuccessful jobs"):
+                    self.execute(github, dry_run=True)
+                self.assertEqual(github.mutations, [])
+
+    def test_historical_stable_release_accepts_legacy_job_only_before_matrix(self):
+        for status in ("ahead", "identical", "behind", "diverged"):
+            with self.subTest(status=status):
+                github = FakeGitHub()
+                github.add_release("v0.30.0", {**github.linux, **github.portable})
+                github.jobs[10] = [name for name in github.jobs[10] if not name.startswith("decky /")]
+                github.jobs[10].append("decky / decky")
+                github.matrix_comparisons[HEAD] = status
+                if status == "ahead":
+                    result = self.execute(github, "stable", dry_run=True)
+                    self.assertEqual(result["result"], "verified stable release")
+                else:
+                    with self.assertRaisesRegex(channels.InvalidChannel, "Missing required jobs"):
+                        self.execute(github, "stable", dry_run=True)
                 self.assertEqual(github.mutations, [])
 
     def test_outer_and_inner_checksum_failures_block_publication(self):
