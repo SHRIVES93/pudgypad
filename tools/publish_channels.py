@@ -33,8 +33,13 @@ MAX_ARCHIVE = 1024 * 1024 * 1024
 MAX_ACCEPTANCE = 256 * 1024
 OUTCOMES = ("installation", "upgrade", "removal", "controller_connection", "controller_wake",
             "controller_input", "big_picture", "tv_refresh", "picture", "audio", "decky")
+# The first workflow revision with the Node 22/24 Decky matrix. Historical
+# stable tags may still point at an ancestor with a single Decky job.
+DECKY_MATRIX_START = "7d3c06f03e0a6b9ce7688cf46b4c9bc4c3b39164"
+LEGACY_DECKY_JOB = "decky / decky"
+DECKY_MATRIX_JOBS = {"decky / decky (22)", "decky / decky (24)"}
 JOBS = {
-    "packages.yml": {"source", "decky / decky", "package (deb)",
+    "packages.yml": {"source", "package (deb)",
                      "package (rpm)", "package (arch)", "bundle"},
     "portable.yml": {"appimage"},
 }
@@ -300,8 +305,18 @@ def successful_run(github, workflow, sha):
             and run.get("event") == "push" and run.get("status") == "completed"
             and run.get("conclusion") == "success", f"Incomplete or failed {workflow} build")
     jobs = list(github.pages(f"actions/runs/{run['id']}/jobs?filter=latest", "jobs"))
-    require(JOBS[workflow] <= {job.get("name") for job in jobs},
-            f"Missing required jobs in {workflow}")
+    names = {job.get("name") for job in jobs}
+    required = JOBS[workflow]
+    if workflow == "packages.yml":
+        decky_jobs = DECKY_MATRIX_JOBS
+        if LEGACY_DECKY_JOB in names and not DECKY_MATRIX_JOBS <= names:
+            # Only a strict ancestor can use legacy evidence. Do not let a
+            # same-named job stand in for an incomplete current matrix.
+            if github.api(f"compare/{sha}...{DECKY_MATRIX_START}").get("status") == "ahead":
+                decky_jobs = {LEGACY_DECKY_JOB}
+        required = required | decky_jobs
+    missing = required - names
+    require(not missing, f"Missing required jobs in {workflow}: {', '.join(sorted(missing))}")
     require(all(job.get("status") == "completed" and job.get("conclusion") == "success"
                 for job in jobs), f"Unsuccessful jobs in {workflow}")
     return run["id"]
