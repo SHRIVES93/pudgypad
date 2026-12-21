@@ -20,14 +20,14 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@playwright/test": "1.66.0",
+    "@playwright/test": "1.66.1",
     "@rollup/plugin-commonjs": "29.1.2",
     "@rollup/plugin-node-resolve": "16.1.0",
     "@types/node": "22.20.8",
-    "@types/react": "19.3.3",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "prettier": "3.10.3",
     "rollup": "4.71.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   }
 }
