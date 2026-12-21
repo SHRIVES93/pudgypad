@@ -58,7 +58,7 @@ jobs:
         run: xvfb-run -a -s '-screen 0 1920x1080x24' /usr/bin/python3 -B tools/capture_gui_review.py "$RUNNER_TEMP/gui-review"
       - name: Keep GUI evidence separate from release files
         if: ${{ always() }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gui-review
           path: ${{ runner.temp }}/gui-review/
@@ -68,7 +68,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: xvfb-run -a /usr/bin/python3 -B -m unittest discover -s tests -v
       - run: bash packaging/build.sh source
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: source
           path: dist/*.tar.gz
@@ -133,7 +133,7 @@ jobs:
             cp /home/builder/dist/*.pkg.tar.zst /home/builder/dist/*-aur.tar.gz dist/
             bash tests/native-package-smoke.sh arch /build/dist/*.pkg.tar.zst /baseline/*.pkg.tar.zst
           '
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
           path: |
@@ -163,7 +163,7 @@ jobs:
       - name: Generate SHA-256 manifest
         working-directory: dist
         run: sha256sum -- *.tar.gz *.deb *.rpm *.pkg.tar.zst *.zip > SHA256SUMS
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-release
           path: dist/
