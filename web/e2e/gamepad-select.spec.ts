@@ -40,4 +40,9 @@ test('a gamepad can pass, edit, cancel and leave a select at TV size', async ({ 
   await page.keyboard.press('ArrowDown');
   await expect(size).toHaveValue('200');
   await expect(page.getByText('D-pad to choose', { exact: false })).toHaveCount(0);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await pressPad(page, 0);
+  await expect(page.getByRole('status').filter({ hasText: 'D-pad to choose' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
 });
