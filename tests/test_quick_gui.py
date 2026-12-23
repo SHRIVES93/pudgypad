@@ -61,7 +61,7 @@ class QuickCallbacks(unittest.TestCase):
             apply.assert_not_called()
 
     def test_approval_applies_once_and_updates_settings_view(self):
-        plan = self.plan(actions=["Keep existing Steam hook"], changes={"OPEN_STEAM_BIG_PICTURE": "0"})
+        plan = self.plan(steps=[quicksetup.Action("reuse_steam_hook")], changes={"OPEN_STEAM_BIG_PICTURE": "0"})
         saved = {**self.view.app.loaded_settings, **plan.changes}
         with patch.object(quicksetup, "apply", return_value=self.plan()) as apply, \
                 patch.object(quicksetup.config, "snapshot", return_value=(saved, "after-setup")):
@@ -78,7 +78,7 @@ class QuickCallbacks(unittest.TestCase):
             self.view.outcomes.reset.assert_called_with(self.view.target)
 
     def test_setup_refreshes_revision_without_losing_unrelated_unsaved_fields(self):
-        plan = self.plan(actions=["Keep existing Steam hook"], changes={"OPEN_STEAM_BIG_PICTURE": "0"})
+        plan = self.plan(steps=[quicksetup.Action("reuse_steam_hook")], changes={"OPEN_STEAM_BIG_PICTURE": "0"})
         self.view.app.values["RESUME_DELAY"].get.return_value = "27"
         saved = {**self.view.app.loaded_settings, **plan.changes, "START_STEAM": "1"}
         with patch.object(quicksetup, "apply", return_value=self.plan()), \
@@ -92,7 +92,7 @@ class QuickCallbacks(unittest.TestCase):
         self.assertEqual(self.view.app.values["OPEN_STEAM_BIG_PICTURE"].get(), "0")
 
     def test_cancel_requires_new_check(self):
-        plan = self.plan(actions=["Install KScreen"])
+        plan = self.plan(steps=[quicksetup.Action("install_packages", ("KScreen",))])
         with patch.object(quicksetup, "apply", side_effect=RuntimeError("Cancelled")) as apply:
             self.view.show(plan)
             self.view.apply()
@@ -102,7 +102,7 @@ class QuickCallbacks(unittest.TestCase):
             self.view.report.insert.assert_called_with("1.0", "Cancelled")
 
     def test_one_selected_context_is_used_even_when_another_receiver_is_available(self):
-        plan = self.plan(choices=(("1-9", "2dc8:3109"), ("1-12", "2dc8:2031")), actions=["Enable TV trigger"])
+        plan = self.plan(choices=(("1-9", "2dc8:3109"), ("1-12", "2dc8:2031")), steps=[quicksetup.Action("enable_watcher", ("xbox",))])
         with patch.object(quicksetup, "check", return_value=plan) as check:
             self.view.check_tv()
         check.assert_called_once_with("1-12", expected_id="2dc8:2031")
@@ -132,19 +132,19 @@ class QuickCallbacks(unittest.TestCase):
         self.assertIn("no longer available", self.view.report.insert.call_args.args[1])
 
     def test_mismatched_backend_plan_and_later_selection_change_cannot_apply(self):
-        wrong = quicksetup.Plan(port="1-9", identity="2dc8:3109", actions=["Enable TV trigger"])
+        wrong = quicksetup.Plan(port="1-9", identity="2dc8:3109", steps=[quicksetup.Action("enable_watcher", ("xbox",))])
         with patch.object(quicksetup, "apply") as apply:
             self.view.show(wrong)
             self.view.apply()
             apply.assert_not_called()
             self.assertIsNone(self.view.plan)
-            self.view.show(self.plan(actions=["Enable TV trigger"]))
+            self.view.show(self.plan(steps=[quicksetup.Action("enable_watcher", ("xbox",))]))
             self.view.target = {**self.view.target, "port": "1-15"}
             self.view.apply()
             apply.assert_not_called()
 
     def test_stale_worker_result_is_discarded_without_retargeting(self):
-        original = self.plan(actions=["Enable TV trigger"])
+        original = self.plan(steps=[quicksetup.Action("enable_watcher", ("xbox",))])
         self.view.app.run.side_effect = None
         with patch.object(quicksetup, "check", return_value=original):
             self.view.check_tv()
@@ -161,7 +161,7 @@ class QuickCallbacks(unittest.TestCase):
         self.view.outcomes.reset.reset_mock()
         self.view.show(self.plan())
         self.view.outcomes.reset.assert_not_called()
-        self.view.show(self.plan(actions=["Restart stopped TV trigger"]))
+        self.view.show(self.plan(steps=[quicksetup.Action("enable_watcher", ("connect",))]))
         self.view.outcomes.reset.assert_called_once_with(self.view.target)
 
     def test_launch_reports_only_that_request_started_and_respects_busy_state(self):

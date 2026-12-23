@@ -110,13 +110,13 @@ class HomeTests(unittest.TestCase):
         quick.device_table.selection_set("1-9")
         quick.select_device()
         quick.go(2, check=False)
-        plan = quicksetup.Plan(port="1-9", identity="2dc8:2031", actions=["Install KScreen"])
+        plan = quicksetup.Plan(port="1-9", identity="2dc8:2031", steps=[quicksetup.Action("install_packages", ("KScreen",))])
         ready = quicksetup.Plan(port="1-9", identity="2dc8:2031")
         with patch.object(quicksetup, "check", return_value=plan), \
                 patch.object(quicksetup, "apply", return_value=ready) as apply:
             quick.retry.invoke()
             apply.assert_not_called()
-            self.assertIn("Install KScreen", quick.report.get("1.0", "end"))
+            self.assertIn("Install system packages: KScreen", quick.report.get("1.0", "end"))
             quick.submit.invoke()
             apply.assert_called_once_with(plan)
             self.assertTrue(quick.submit.instate(["disabled"]))

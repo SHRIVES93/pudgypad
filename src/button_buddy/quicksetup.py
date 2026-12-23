@@ -11,13 +11,44 @@ import time
 
 from . import compatibility, config, dependencies, display, doctor, pro3, reconnect, session, startup, usb, wake
 
-PROTECT = ("Save your setup and repair it at desktop login. This restores saved preferences, "
-           "enabled services and the PudgyPad shortcut after updates.")
-RELOAD = "Reload your desktop service registrations so PudgyPad can start its saved controller service."
 FEATURES = ("gui", "usb", "display")
 DISPLAY_KEYS = ("WAKE_DISPLAY", "REFRESH_DISPLAY_DPMS", "REFRESH_DISPLAY_MODE")
 SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
+
+
+# Only ids and arguments belong to a reviewed action. Labels can change freely.
+_ACTION_LABELS = {
+    "load_xpad": "Load the system xpad driver. This may bind other Xbox controllers too.",
+    "reload_services": "Reload your desktop service registrations so PudgyPad can start its saved controller service.",
+    "upgrade_watcher": "Replace the old watcher with the Xbox/Guide/Home button default.",
+    "reuse_steam_hook": "Disable PudgyPad’s duplicate Big Picture request.",
+    "save_login_repair": ("Save your setup and repair it at desktop login. This restores saved preferences, "
+                          "enabled services and the PudgyPad shortcut after updates."),
+}
+
+
+@dataclass(frozen=True)
+class Action:
+    id: str
+    arguments: tuple = ()
+
+    def describe(self):
+        if self.id == "install_packages":
+            return "Install system packages: " + ", ".join(self.arguments)
+        if self.id == "limit_watcher":
+            return f"Limit the existing watcher to the receiver on USB port {self.arguments[0]}."
+        if self.id == "enable_watcher":
+            when = "on reconnect" if self.arguments[0] == "connect" else "on the first standalone Xbox/Guide/Home tap"
+            return f"Start TV refresh at login. All screens turn off for two seconds {when}. HDMI audio may briefly cut out."
+        if self.id == "enable_listener":
+            steam = "Steam may start if closed." if self.arguments[0] == "1" else "Leave Steam running."
+            return "Enable Big Picture after resume at login. " + steam
+        return _ACTION_LABELS[self.id]
+
+
+RELOAD = Action("reload_services")
+PROTECT = Action("save_login_repair")
 
 
 @dataclass
@@ -41,12 +72,17 @@ class Plan:
     changes: dict = field(default_factory=dict)
     units: dict = field(default_factory=dict)
     checks: list = field(default_factory=list)
-    actions: list = field(default_factory=list)
+    steps: list = field(default_factory=list)
     blockers: list = field(default_factory=list)
 
     @property
+    def actions(self):
+        """Public action descriptions used by the CLI, browser and native GUI."""
+        return [step.describe() for step in self.steps]
+
+    @property
     def ready(self):
-        return not self.blockers and not self.actions
+        return not self.blockers and not self.steps
 
     @property
     def instruction(self):
@@ -58,7 +94,7 @@ class Plan:
         lines = list(self.checks)
         if self.blockers:
             lines += ["", "Before continuing", *self.blockers]
-        elif self.actions:
+        elif self.steps:
             lines += ["", "Proposed changes", *self.actions]
         else:
             lines += ["", "Ready to test. " + self.instruction]
@@ -158,7 +194,7 @@ def _controller(plan, port):
             return
     if pad["xpad_candidate"] and not pad["gamepads"]:
         plan.driver = True
-        plan.actions.append("Load the system xpad driver. This may bind other Xbox controllers too.")
+        plan.steps.append(Action("load_xpad"))
         if not shutil.which("pkexec", path=SYSTEM_PATH):
             plan.blockers.append("Desktop administrator approval is unavailable. Install or repair your distribution's "
                                  "polkit tools and authentication agent, reopen PudgyPad, then check again.")
@@ -198,7 +234,7 @@ def _services(plan):
                 and watcher.get("ActiveState") in (None, "", "inactive", "failed")
                 and watcher.get("UnitFileState") in (None, "", "disabled", "enabled")):
             plan.reload = True
-            plan.actions.append(RELOAD)
+            plan.steps.append(RELOAD)
         else:
             plan.blockers.append("The controller service and its saved file disagree. Review the service in "
                                  "Customize → USB & receiver before trying this setup again.")
@@ -207,12 +243,10 @@ def _services(plan):
                                 or not _running(watcher)):
         plan.watcher = True
         if plan.previous_trigger and not plan.previous_port:
-            plan.actions.append(f"Limit the existing watcher to the receiver on USB port {plan.port}.")
+            plan.steps.append(Action("limit_watcher", (plan.port,)))
         if plan.previous_trigger == "legacy":
-            plan.actions.append("Replace the old watcher with the Xbox/Guide/Home button default.")
-        when = "on reconnect" if plan.trigger == "connect" else "on the first standalone Xbox/Guide/Home tap"
-        plan.actions.append(f"Start TV refresh at login. All screens turn off for two seconds {when}. "
-                            "HDMI audio may briefly cut out.")
+            plan.steps.append(Action("upgrade_watcher"))
+        plan.steps.append(Action("enable_watcher", (plan.trigger,)))
     elif not watcher_blocked:
         name = "Automatic reconnect" if plan.trigger == "connect" else "Xbox/Guide/Home button"
         plan.checks.append(f"{name} refresh is running and enabled at login.")
@@ -235,7 +269,7 @@ def _services(plan):
         plan.checks.append("Keeping the existing Steam sleep hook.")
         if settings["OPEN_STEAM_BIG_PICTURE"] == "1":
             plan.changes["OPEN_STEAM_BIG_PICTURE"] = "0"
-            plan.actions.append("Disable PudgyPad’s duplicate Big Picture request.")
+            plan.steps.append(Action("reuse_steam_hook"))
     elif settings["OPEN_STEAM_BIG_PICTURE"] == "0":
         plan.checks.append("Big Picture is off in your settings. Keeping it off.")
     else:
@@ -251,9 +285,7 @@ def _services(plan):
                                      "before enabling automatic resume actions. " + config.WARNING)
                 return
             plan.listener = True
-            plan.actions.append("Enable Big Picture after resume at login." +
-                                (" Steam may start if closed." if settings["START_STEAM"] == "1"
-                                 else " Leave Steam running."))
+            plan.steps.append(Action("enable_listener", (settings["START_STEAM"],)))
         else:
             plan.checks.append("Big Picture listener is running and enabled at login.")
     for name, needed in ((session.UNIT, plan.listener), (reconnect.UNIT, plan.watcher)):
@@ -281,7 +313,7 @@ def check(port="", *, expected_id=""):
         plan.checks.append("Required tools installed.")
     elif deps["can_install"] and deps["packages"]:
         plan.packages = deps["packages"]
-        plan.actions.append("Install system packages: " + ", ".join(plan.packages))
+        plan.steps.append(Action("install_packages", tuple(plan.packages)))
     else:
         packages = ", ".join(deps.get("packages", ()))
         plan.blockers.append("Required system tools are missing and automatic installation is unavailable. "
@@ -310,7 +342,7 @@ def check(port="", *, expected_id=""):
         _services(plan)
         if not os.path.lexists(startup.profile()) and not os.path.lexists(startup.launcher()):
             plan.protect = True
-            plan.actions.append(PROTECT)
+            plan.steps.append(PROTECT)
         else:
             try:
                 plan.checks.append(startup.status())
@@ -400,12 +432,12 @@ def _configure(plan):
                                             trigger=plan.trigger, port=plan.port))
             verified = check(plan.port, expected_id=plan.expected_id)
             if (verified.protect != plan.protect or verified.blockers or
-                    verified.actions != ([PROTECT] if plan.protect else []) or verified.identity != plan.identity):
+                    verified.steps != ([PROTECT] if plan.protect else []) or verified.identity != plan.identity):
                 raise RuntimeError("Post-install checks failed.\n" + verified.summary())
             if plan.protect:
                 startup.enable(verified.units)
                 verified.protect = False
-                verified.actions.remove(PROTECT)
+                verified.steps.remove(PROTECT)
                 verified.checks.append("Login repair enabled.")
             return verified
     except ERRORS + (KeyboardInterrupt,) as exc:
@@ -437,7 +469,7 @@ def _matches_changes(current, reviewed):
             "listener", "watcher", "pro3_layout", "units", "previous_trigger", "previous_port")
     return (not current.blockers and not current.packages and not current.driver
             and all(getattr(current, key) == getattr(reviewed, key) for key in same)
-            and set(current.actions).issubset(reviewed.actions))
+            and set(current.steps).issubset(reviewed.steps))
 
 
 def _reload_services(reviewed):
@@ -452,7 +484,7 @@ def _reload_services(reviewed):
         raise RuntimeError("The saved controller service could not be verified after reloading. "
                            "Check again before retrying.\n" + current.summary())
     expected = replace(reviewed, reload=False,
-                       actions=[action for action in reviewed.actions if action != RELOAD],
+                       steps=[step for step in reviewed.steps if step != RELOAD],
                        units={**reviewed.units, reconnect.UNIT: watcher})
     if not _matches_changes(current, expected):
         raise RuntimeError("The setup changed while service registrations were reloaded. "

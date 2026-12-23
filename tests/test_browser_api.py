@@ -318,7 +318,7 @@ class BrowserApiTests(unittest.TestCase):
 
     def test_setup_review_rebuilds_plan_and_rejects_any_environment_change(self):
         plan = quicksetup.Plan(port=USB_TARGET["port"], identity=USB_TARGET["id"],
-                               expected_id=USB_TARGET["id"], actions=["Enable the selected watcher"])
+                               expected_id=USB_TARGET["id"], steps=[quicksetup.Action("enable_watcher", ("xbox",))])
         check = self.mock(quicksetup, "check", side_effect=lambda *args, **kwargs: deepcopy(plan))
         apply = self.mock(quicksetup, "apply", side_effect=lambda current: current)
         reviewed = self.result(self.read("setup_check", target=USB_TARGET))
@@ -327,12 +327,30 @@ class BrowserApiTests(unittest.TestCase):
         apply.assert_called_once()
         self.assertIsNot(apply.call_args.args[0], plan)
         check.assert_called_with(USB_TARGET["port"], expected_id=USB_TARGET["id"])
-        plan.actions.append("New change not reviewed")
+        plan.steps.append(quicksetup.Action("load_xpad"))
         self.error(self.mutate("setup_apply", target=USB_TARGET, review=reviewed["review"], confirm=True), "review_changed")
-        plan.actions.pop()
+        plan.steps.pop()
         with patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-other"}):
             self.error(self.mutate("setup_apply", target=USB_TARGET, review=reviewed["review"], confirm=True), "review_changed")
         self.assertEqual(apply.call_count, 1)
+
+    def test_setup_review_uses_action_ids_and_arguments_while_labels_can_change(self):
+        plan = quicksetup.Plan(port=USB_TARGET["port"], identity=USB_TARGET["id"],
+                               steps=[quicksetup.Action("enable_watcher", ("xbox",))])
+        self.mock(quicksetup, "check", side_effect=lambda *args, **kwargs: deepcopy(plan))
+        apply = self.mock(quicksetup, "apply")
+        preview = self.result(self.read("setup_check", target=USB_TARGET))
+        with patch.object(quicksetup.Action, "describe", return_value="New wording"):
+            revised = self.result(self.read("setup_check", target=USB_TARGET))
+            self.assertEqual(revised["actions"], ["New wording"])
+            self.assertEqual(revised["review"], preview["review"])
+            self.result(self.mutate("setup_apply", target=USB_TARGET, review=preview["review"], confirm=True))
+            # Identical copy cannot hide a different trigger or a different operation.
+            for different in (quicksetup.Action("enable_watcher", ("connect",)), quicksetup.Action("load_xpad")):
+                plan.steps[:] = [different]
+                self.error(self.mutate("setup_apply", target=USB_TARGET, review=preview["review"], confirm=True),
+                           "review_changed")
+        apply.assert_called_once()
 
     def test_setup_reports_saved_pro3_shortcuts_for_the_selected_receiver(self):
         target = {**USB_TARGET, "id": "2dc8:310b"}

@@ -74,9 +74,20 @@ class SetupTests(unittest.TestCase):
         self.install.assert_not_called()
         self.refresh.assert_not_called()
 
+    def test_reviewed_action_subset_compares_arguments_and_keeps_target_checks(self):
+        reviewed = setup.Plan(port="1-2", steps=[setup.RELOAD, setup.Action("limit_watcher", ("1-2",))])
+        current = setup.Plan(port="1-2", steps=[setup.Action("limit_watcher", ("1-2",))])
+        self.assertTrue(setup._matches_changes(current, reviewed))
+        with patch.object(setup.Action, "describe", return_value="Same displayed action"):
+            current.steps = [setup.Action("limit_watcher", ("1-9",))]
+            self.assertFalse(setup._matches_changes(current, reviewed))
+            current.steps = [setup.RELOAD]
+            current.port = "1-9"
+            self.assertFalse(setup._matches_changes(current, reviewed))
+
     def test_setup_protects_verified_settings_and_keeps_opt_out(self):
         plan = setup.check()
-        self.assertIn(setup.PROTECT, plan.actions)
+        self.assertIn(setup.PROTECT, plan.steps)
         self.assertFalse(setup.startup.profile().exists())
         self.assertTrue(setup.apply(plan).ready)
         data = setup.startup.read_profile()
@@ -321,7 +332,7 @@ class SetupTests(unittest.TestCase):
         plan = setup.check(self.pad["port"], expected_id=self.pad["id"])
         self.assertFalse(plan.blockers)
         self.assertTrue(plan.reload)
-        self.assertIn(setup.RELOAD, plan.actions)
+        self.assertIn(setup.RELOAD, plan.steps)
         self.manager.assert_not_called()
         result = setup.apply(plan)
         self.assertTrue(result.ready)
