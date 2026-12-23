@@ -20382,6 +20382,471 @@ function installNavigation(back) {
     };
 }
 
+// Undefined selects the ordinary Home screen. Null offers first-time setup.
+function homePro3(devices, profiles) {
+    const receivers = devices?.usb.filter((item) => item.pro3) ?? [];
+    const saved = profiles.filter((item) => item.model_id === 'pro-3' && ['auto', 'receiver'].includes(item.connection_type || 'auto'));
+    if (!receivers.length && !saved.length)
+        return undefined;
+    const matches = saved.filter((item) => item.binding && receiverFor(devices, item));
+    if (matches.length === 1)
+        return matches[0];
+    return saved.length === 1 ? saved[0] : null;
+}
+function receiverFor(devices, profile) {
+    const receivers = devices?.usb.filter((device) => device.pro3);
+    if (!profile?.binding)
+        return receivers?.length === 1 ? receivers[0] : undefined;
+    const binding = targetKey(profile.binding);
+    return receivers?.find((device) => targetKey(device.target) === binding ||
+        (device.pro3?.state === 'docked' && targetKey(device.pro3.sleep_active_target) === binding));
+}
+// Firefox and Chromium expose USB IDs in different forms. Generic names cannot
+// identify which Linux connection produced an event.
+function browserUsbId(id) {
+    const fields = /\bVendor:\s*([a-f\d]{4})\s+Product:\s*([a-f\d]{4})\b/i.exec(id) ||
+        /^([a-f\d]{4})-([a-f\d]{4})-/i.exec(id);
+    return fields ? (fields[1] + ':' + fields[2]).toLowerCase() : null;
+}
+// Use the same poll as navigation. Arming on neutral and finishing on release
+// keeps the press that opened this check from counting or opening Steam.
+function ButtonCheck({ usbId, finish }) {
+    const onFinish = reactExports.useRef(finish);
+    onFinish.current = finish;
+    reactExports.useLayoutEffect(() => {
+        let current = '', armed = false, pressed = -1, finished = false;
+        return captureGamepad((pads) => {
+            if (finished)
+                return;
+            const connected = pads.filter((pad) => !!pad?.connected);
+            if (!connected.length) {
+                current = '';
+                return;
+            }
+            const pad = connected[0];
+            const identity = browserUsbId(pad.id);
+            if (connected.length > 1 || (identity && identity !== usbId)) {
+                finished = true;
+                onFinish.current('choose');
+                return;
+            }
+            const key = pad.index + '/' + pad.id;
+            if (key !== current) {
+                current = key;
+                armed = false;
+                pressed = -1;
+            }
+            const down = pad.buttons.flatMap((button, i) => (button.pressed ? [i] : []));
+            if (!down.length) {
+                if (pressed >= 0) {
+                    finished = true;
+                    if (pressed === 1)
+                        onFinish.current('cancel');
+                    else
+                        onFinish.current(identity ? 'matched' : 'unidentified');
+                }
+                armed = true;
+                pressed = -1;
+            }
+            else if (armed &&
+                down.length === 1 &&
+                down[0] < 4 &&
+                (pressed < 0 || down[0] === pressed)) {
+                pressed = down[0];
+            }
+            else {
+                armed = false;
+                pressed = -1;
+            }
+        });
+    }, [usbId]);
+    return null;
+}
+function CouchSetup({ devices, profile, refreshDevices, launch, openWizard }) {
+    const app = useApp();
+    const [step, setStep] = reactExports.useState('start');
+    const [trialKey, setTrialKey] = reactExports.useState('');
+    const candidate = receiverFor(devices, profile);
+    const bindingKey = targetKey(candidate?.target ?? null);
+    // A custom controller label may already own this receiver. Never replace
+    // that label or arbitrarily choose between unfinished Pro 3 profiles.
+    const occupied = !!candidate &&
+        app.profiles.profiles.some((item) => item.id !== profile?.id && targetKey(item.binding) === bindingKey);
+    const needsChoice = !profile && app.profiles.profiles.some((item) => item.model_id === 'pro-3' && !item.binding);
+    const receiver = occupied || needsChoice ? undefined : candidate;
+    const key = targetKey(receiver?.target ?? null);
+    const connected = receiver?.pro3?.state === 'active';
+    const returning = connected && !!profile?.binding && key === targetKey(profile.binding);
+    const matching = !!key && key === trialKey && connected;
+    const stage = matching ? step : 'start';
+    const mounted = reactExports.useRef(false);
+    const saving = reactExports.useRef(false);
+    reactExports.useEffect(() => {
+        mounted.current = true;
+        return () => {
+            mounted.current = false;
+        };
+    }, []);
+    reactExports.useEffect(() => {
+        if (!matching)
+            setStep('start');
+    }, [matching]);
+    const waiting = !!devices && !connected && !occupied && !needsChoice;
+    reactExports.useEffect(() => {
+        if (!waiting)
+            return;
+        let reading = false;
+        const timer = window.setInterval(async () => {
+            if (reading || document.hidden)
+                return;
+            reading = true;
+            try {
+                await refreshDevices();
+            }
+            catch (error) {
+                app.report(error);
+            }
+            finally {
+                reading = false;
+            }
+        }, 3000);
+        return () => window.clearInterval(timer);
+    }, [waiting, refreshDevices, app.report]);
+    reactExports.useEffect(() => {
+        if (stage !== 'listen')
+            return;
+        const timer = window.setTimeout(() => setStep('retry'), 20000);
+        return () => window.clearTimeout(timer);
+    }, [stage]);
+    const primary = reactExports.useRef(null);
+    const focusAfterSave = reactExports.useRef(false);
+    reactExports.useLayoutEffect(() => {
+        if (returning && app.canChange && focusAfterSave.current) {
+            focusAfterSave.current = false;
+            if (document.activeElement === document.body || document.activeElement === primary.current)
+                primary.current?.focus({ preventScroll: true });
+        }
+    }, [returning, app.canChange]);
+    async function save() {
+        if (!receiver || !connected || !app.canChange || saving.current || profile?.binding)
+            return;
+        saving.current = true;
+        setStep('saving');
+        try {
+            // The receiver may have been docked or replaced during the button check.
+            const fresh = await app.client.read('devices');
+            const current = receiverFor(fresh, profile);
+            if (!mounted.current)
+                return;
+            if (current?.pro3?.state !== 'active' || targetKey(current.target) !== key) {
+                setStep('choose');
+                await refreshDevices();
+                return;
+            }
+            const result = await app.run('profile_save', {
+                ...(profile ? { id: profile.id } : {}),
+                revision: app.profiles.revision,
+                require_active_pro3: true,
+                changes: {
+                    model_id: 'pro-3',
+                    ...(profile ? {} : { nickname: 'Pro 3' }),
+                    binding: current.target,
+                    connection_type: 'receiver',
+                },
+            }, 'Save Pro 3 connection');
+            focusAfterSave.current = !!result;
+            if (result && mounted.current)
+                app.setTarget(current.target);
+            await app.refreshProfiles();
+            if (mounted.current)
+                setStep(result ? 'start' : 'retry');
+        }
+        catch (error) {
+            app.report(error);
+            if (mounted.current)
+                setStep('retry');
+        }
+        finally {
+            saving.current = false;
+        }
+    }
+    const ambiguous = occupied || needsChoice || (devices?.usb.filter((item) => item.pro3).length || 0) > 1;
+    let title, hint, label, action;
+    if (returning && profile) {
+        title = profile.nickname + ' is connected.';
+        hint = 'Pick up your controller and head into Steam.';
+        label = 'Open Big Picture';
+        action = () => void launch(profile);
+    }
+    else if (!receiver || stage === 'choose') {
+        title = ambiguous ? 'Which controller is yours?' : 'Find your controller';
+        hint =
+            ambiguous || stage === 'choose'
+                ? 'Choose the controller and connection you want to use.'
+                : 'Reconnect your receiver or choose your controller manually.';
+        label = 'Choose a controller';
+        action = openWizard;
+    }
+    else if (!connected) {
+        title = receiver.pro3?.state === 'docked' ? 'Lift your Pro 3' : 'Connect your Pro 3';
+        hint = receiver.pro3?.reason || 'Turn on your controller and check the receiver.';
+        label = 'Check again';
+        action = () => {
+            void refreshDevices().catch(app.report);
+        };
+    }
+    else if (stage === 'listen') {
+        title = 'Press and release a face button';
+        hint = 'Let go of every button first. Tap A, X or Y to continue, or B to cancel.';
+        label = 'Cancel button test';
+        action = () => setStep('start');
+    }
+    else if (stage === 'confirm') {
+        title = 'Was that your Pro 3?';
+        hint =
+            'A controller responded. Confirm you pressed the button on the Pro 3 to save its connection.';
+        label = 'Use this Pro 3';
+        action = () => void save();
+    }
+    else {
+        title = stage === 'saving' ? 'Saving your Pro 3…' : 'Found your Pro 3.';
+        hint =
+            stage === 'retry'
+                ? 'Try the button check again, or choose your controller manually.'
+                : 'Try a button to save this controller for next time.';
+        label = 'Try a button';
+        action = () => {
+            setTrialKey(key);
+            setStep('listen');
+        };
+    }
+    return (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx("h1", { "data-page-heading": true, tabIndex: -1, "data-couch-state": returning ? 'ready' : stage === 'confirm' || stage === 'saving' ? 'pressed' : 'waiting', children: title }), jsxRuntimeExports.jsx("p", { role: "status", children: hint }), jsxRuntimeExports.jsxs("div", { className: "button-row", children: [jsxRuntimeExports.jsx("button", { ref: primary, "data-home-primary": true, className: "button primary large", disabled: (!returning && stage === 'saving') || (connected && !app.canChange), onClick: action, children: label }), label !== 'Choose a controller' && stage !== 'saving' && (jsxRuntimeExports.jsx("button", { className: "text-button", onClick: openWizard, children: "Set up a controller" }))] }), stage === 'listen' && receiver?.target.kind === 'usb' && (jsxRuntimeExports.jsx(ButtonCheck, { usbId: receiver.target.id, finish: (result) => {
+                    if (result === 'cancel')
+                        setStep('start');
+                    else if (result === 'matched')
+                        void save();
+                    else
+                        setStep(result === 'choose' ? 'choose' : 'confirm');
+                } }))] }));
+}
+
+function Pro3ButtonTest({ target, state, lock, }) {
+    const app = useApp();
+    const [session, setSession] = reactExports.useState(null);
+    const [result, setResult] = reactExports.useState(null);
+    const layout = state.current;
+    reactExports.useEffect(() => {
+        if (!session)
+            return;
+        lock(true);
+        const { review } = session;
+        const cutoff = session.until + 3000;
+        let until = session.until;
+        let stopped = false;
+        let timer, watchdog;
+        const finish = (last) => {
+            if (stopped)
+                return;
+            stopped = true;
+            setResult(last);
+            setSession(null);
+        };
+        const lost = () => finish('lost');
+        const poll = async () => {
+            if (stopped)
+                return;
+            const sent = Date.now();
+            try {
+                const live = await app.client.read('pro3_check', { target });
+                if (stopped)
+                    return;
+                const test = live.test;
+                if (!test || live.test_review !== review || !live.running || live.problem ||
+                    live.current !== layout || document.hidden || Date.now() - sent > 1500)
+                    return lost();
+                if (!test.ready || test.remaining <= 0)
+                    return finish({ ...test, ready: false });
+                if (Date.now() > cutoff)
+                    return lost();
+                // A delayed receipt or read must never extend the service's test window.
+                until = Math.min(until, sent + test.remaining * 1000);
+                const remaining = Math.max(0, Math.floor((until - Date.now()) / 1000));
+                setResult({ ...test, remaining });
+                window.clearTimeout(watchdog);
+                watchdog = window.setTimeout(lost, 2000);
+                // Leave room for a 1.5-second read within the two-second watchdog.
+                timer = window.setTimeout(poll, 400);
+            }
+            catch {
+                lost();
+            }
+        };
+        document.addEventListener('visibilitychange', lost);
+        watchdog = window.setTimeout(lost, 2000);
+        void poll();
+        return () => {
+            stopped = true;
+            window.clearTimeout(timer);
+            window.clearTimeout(watchdog);
+            document.removeEventListener('visibilitychange', lost);
+            lock(false);
+        };
+    }, [session, app.client, target, layout, lock]);
+    function review() {
+        app.confirm({
+            title: 'Test Home shortcuts for 20 seconds?',
+            description: 'Close games and keep the controller connected. Wait for Ready before pressing buttons. Stop when prompted or if the connection drops.',
+            summary: `${targetLabel(target)} · ${layout === 'switch' ? 'Nintendo Switch Pro' : 'XInput'}
+PudgyPad pauses this layout’s TV refresh, Steam and sleep shortcuts during the test. Outside the test, Home + B can put the PC to sleep immediately.`,
+            button: 'Start 20-second test',
+            onConfirm: async () => {
+                const until = Date.now() + 20000;
+                const next = await app.run('pro3_test', { target, confirm: true, review: state.test_review }, 'Test Pro 3 buttons');
+                // Operation receipts can be replayed. Only a fresh read can show Ready.
+                if (next?.test?.ready && next.test_review && Date.now() < until)
+                    setSession({ review: next.test_review, until });
+                else
+                    setResult('lost');
+            },
+        });
+    }
+    if (result === 'lost')
+        return (jsxRuntimeExports.jsx(Notice, { tone: "warning", title: "Release the buttons. Test unconfirmed.", children: "Home + B may put the PC to sleep. Reconnect the controller and choose Check again." }));
+    const complete = result?.home && result.refresh && result.suspend;
+    const ready = result?.ready && result.remaining > 5 && !complete;
+    return (jsxRuntimeExports.jsxs("section", { "aria-label": "Pro 3 button test", children: [jsxRuntimeExports.jsx("h3", { children: "Test Home shortcuts" }), result ? (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx(Notice, { tone: ready ? 'success' : 'warning', title: ready ? `Ready · ${result.remaining} seconds left` : 'Release all buttons now.', children: ready
+                            ? 'Tap Home (♥) once. For each pair, hold ♥ and tap the face button within three seconds. Release both before the next pair.'
+                            : result.ready
+                                ? `${complete ? 'All three detected.' : 'The test is finishing.'} ${result.remaining} seconds left.`
+                                : 'Test ended. Home + B can suspend the PC again. Wait a moment, then choose Check again for another test.' }), jsxRuntimeExports.jsx("dl", { className: "fact-list", "aria-live": "polite", children: [
+                            ['Home (♥)', result.home],
+                            [layout === 'switch' ? '♥ + X (top)' : '♥ + X (left)', result.refresh],
+                            [layout === 'switch' ? '♥ + B (bottom)' : '♥ + B (right)', result.suspend],
+                        ].map(([name, seen]) => (jsxRuntimeExports.jsxs("div", { children: [jsxRuntimeExports.jsx("dt", { children: name }), jsxRuntimeExports.jsx("dd", { children: seen ? 'Detected' : 'Not detected' })] }, name))) })] })) : session ? (jsxRuntimeExports.jsx("p", { children: "Keep buttons released while PudgyPad checks the connection." })) : state.test?.ready ? (jsxRuntimeExports.jsx("p", { children: "A test is already running. Release the buttons and choose Check again after it ends." })) : (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx("p", { children: "Check the buttons without triggering this layout\u2019s shortcuts. Wait for Ready." }), jsxRuntimeExports.jsx("button", { className: "button secondary", disabled: !app.canChange, onClick: review, children: "Review button test" })] }))] }));
+}
+function Pro3Controls({ target, supported, connected, onChange, }) {
+    const app = useApp();
+    const [state, setState] = reactExports.useState(null);
+    const [busy, setBusy] = reactExports.useState(false);
+    const [testing, setTesting] = reactExports.useState(false);
+    const [checkError, setCheckError] = reactExports.useState('');
+    const [toolsError, setToolsError] = reactExports.useState('');
+    const generation = reactExports.useRef(0);
+    const check = reactExports.useCallback(async () => {
+        if (!supported)
+            return;
+        const id = ++generation.current;
+        setBusy(true);
+        setState(null);
+        setCheckError('');
+        try {
+            const next = await app.client.read('pro3_check', { target });
+            if (id === generation.current) {
+                setState(next);
+                if (!next.needs_evdev)
+                    setToolsError('');
+            }
+        }
+        catch (error) {
+            if (id === generation.current)
+                setCheckError(error instanceof Error ? error.message : 'Could not check the receiver.');
+        }
+        finally {
+            if (id === generation.current)
+                setBusy(false);
+        }
+    }, [supported, target, app.client]);
+    reactExports.useEffect(() => {
+        void check();
+        return () => {
+            generation.current++;
+        };
+    }, [check]);
+    async function tools() {
+        const id = ++generation.current;
+        setBusy(true);
+        setToolsError('');
+        const reportFailure = (error) => {
+            if (id === generation.current)
+                setToolsError(error instanceof Error ? error.message : 'Could not verify the input tools.');
+        };
+        try {
+            const plan = await app.client.read('dependencies_check', { features: ['pro3'] });
+            if (id !== generation.current)
+                return;
+            if (plan.ready)
+                return void check();
+            if (!plan.can_install)
+                return setToolsError(plan.summary);
+            app.confirm({
+                title: 'Install the Pro 3 input tools?',
+                description: 'Review the system packages. Your desktop may ask for administrator approval.',
+                summary: plan.summary,
+                button: 'Install tools',
+                onConfirm: async () => {
+                    if (id !== generation.current)
+                        return;
+                    try {
+                        // Keep the actual install error beside the receiver, even at TV zoom.
+                        const result = await app.client.mutate('dependencies_install', { features: plan.features, review: plan.review, confirm: true }, 'Install Pro 3 tools');
+                        if (id !== generation.current)
+                            return;
+                        if (!result.ready)
+                            return setToolsError(result.summary || 'Input tools are still missing.');
+                        await check();
+                    }
+                    catch (error) {
+                        reportFailure(error);
+                    }
+                },
+            });
+        }
+        catch (error) {
+            reportFailure(error);
+        }
+        finally {
+            if (id === generation.current)
+                setBusy(false);
+        }
+    }
+    function choose(layout) {
+        const plan = state?.choices[layout];
+        if (!plan)
+            return;
+        const id = generation.current;
+        const off = layout === 'off';
+        app.confirm({
+            title: off ? 'Return to the receiver’s original input?' : 'Use this layout and Home shortcuts?',
+            description: off
+                ? 'Close your game before changing controllers.'
+                : 'Save your game first. This takes over the selected gamepad and enables a sleep shortcut.',
+            summary: plan.summary,
+            button: off ? 'Turn off layout' : 'Apply layout',
+            danger: !off,
+            onConfirm: async () => {
+                if (id !== generation.current)
+                    return;
+                onChange();
+                const next = await app.run('pro3_apply', { target, layout, review: plan.review, confirm: true }, 'Update Pro 3 layout');
+                if (id !== generation.current)
+                    return;
+                if (next)
+                    setState(next);
+                else
+                    await check();
+            },
+        });
+    }
+    if (!supported)
+        return (jsxRuntimeExports.jsx(Notice, { title: "Choose the 2.4 GHz receiver", children: "If Linux shows only a generic Switch Pro, fully exit Steam. Leave the rear switch on S/X, reconnect the receiver and power the controller back on. Choose Look again. Select the named Pro 3 receiver with controller input before reopening Steam. A generic Switch device cannot be identified safely." }));
+    return (jsxRuntimeExports.jsxs("section", { className: "panel", "aria-label": "Pro 3 controls", children: [jsxRuntimeExports.jsxs("div", { className: "section-heading", children: [jsxRuntimeExports.jsx("h2", { children: "Pro 3 button layout" }), jsxRuntimeExports.jsx("button", { className: "text-button", disabled: busy || testing, onClick: () => void check(), children: "Check again" })] }), jsxRuntimeExports.jsxs("p", { className: "subtle", children: [targetLabel(target), state?.source && ' · Linux driver ' + state.source] }), busy && jsxRuntimeExports.jsx(Loader, { label: "Checking the receiver\u2026" }), checkError ? (jsxRuntimeExports.jsx("div", { role: "alert", children: jsxRuntimeExports.jsx(Notice, { tone: "warning", children: checkError }) })) : state?.needs_evdev && toolsError ? (jsxRuntimeExports.jsx("div", { role: "alert", children: jsxRuntimeExports.jsxs(Notice, { tone: "warning", title: "Check the Pro 3 input tools", children: [toolsError, app.canChange && (jsxRuntimeExports.jsxs("p", { children: ["If desktop installation fails, run ", jsxRuntimeExports.jsx("code", { children: "pudgypad deps --features pro3 --apply" }), ' ', "in a terminal as your desktop user. Then choose Check again."] }))] }) })) : state?.problem ? (jsxRuntimeExports.jsx(Notice, { tone: "warning", children: state.problem })) : null, state?.needs_evdev && (jsxRuntimeExports.jsx("button", { className: "button secondary", disabled: !app.canChange || busy, onClick: () => void tools(), children: "Review input tools" })), state && (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx("p", { children: state.current === 'off'
+                            ? 'Original input · no layout saved'
+                            : (state.running ? 'Active' : 'Saved, waiting for input') +
+                                ' · ' +
+                                (state.current === 'switch' ? 'Nintendo Switch Pro' : 'XInput') }), state.choices.xinput && (jsxRuntimeExports.jsx("p", { children: "Choose where A goes. Nintendo puts A on the right and X on top. XInput puts A on the bottom and X on the left. Both use an Xbox-compatible virtual pad at login. The receiver firmware and Steam settings stay unchanged." })), jsxRuntimeExports.jsx("div", { className: "button-row", children: ['switch', 'xinput', 'off'].map((layout) => state.choices[layout] && (jsxRuntimeExports.jsx("button", { className: layout === state.current ? 'button primary' : 'button secondary', "aria-pressed": layout === state.current, disabled: !app.canChange || busy || testing || state.test?.ready ||
+                                (layout === state.current && state.running), onClick: () => choose(layout), children: layout === 'switch' ? 'Nintendo Switch Pro' : layout === 'xinput' ? 'XInput' : 'Turn off layout' }, layout))) }), state.current !== 'off' && !testing && (jsxRuntimeExports.jsxs(Notice, { children: ["Outside a test, Home (\u2665) + B immediately suspends the PC. Home + X runs your TV shortcut and follows your Big Picture settings.", state.current === 'switch' ? ' B is below, X is on top.' : ' B is on the right, X is on the left.', ' ', "After sleep, reconnect first. USB wake depends on your hardware. If Steam gets double presses, turn off the layout."] })), connected && state.running && !state.problem && state.current !== 'off' && (state.test_review && state.test ? (jsxRuntimeExports.jsx(Pro3ButtonTest, { target: target, state: state, lock: setTesting })) : (jsxRuntimeExports.jsx("p", { children: "To use the button test after updating PudgyPad, sign out of your desktop and back in." })))] }))] }));
+}
+
 const choices$1 = {
     install: {
         title: 'Plex HTPC',
@@ -21700,16 +22165,13 @@ function Wizard() {
     const dedicated = path === 'auto' || path === 'receiver';
     const standardSetup = dedicated && !nativeBluetooth && !noHome(modelId);
     const usePro3 = modelId === 'pro-3' && dedicated && !nativeBluetooth;
-    const pro3Port = usePro3 && target?.kind === 'usb' && ['2dc8:3109', '2dc8:310b'].includes(target.id)
-        ? devices?.usb.find((item) => item.target.kind === 'usb' &&
-            item.target.port === target.port &&
-            ['2dc8:3109', '2dc8:310b'].includes(item.target.id) &&
-            item.name?.toLowerCase() === '8bitdo pro 3 receiver')
+    const pro3Port = usePro3 && target?.kind === 'usb'
+        ? devices?.usb.find((item) => item.pro3 && item.target.kind === 'usb' && item.target.port === target.port)
         : undefined;
     const adapterActive = viaAdapter(path) && selectedDevice?.target.kind === 'usb' &&
         Array.isArray(selectedDevice.gamepads) && selectedDevice.gamepads.length > 0;
     const receiverIdle = (viaAdapter(path) && !adapterActive) ||
-        (pro3Port && Array.isArray(pro3Port.gamepads) && pro3Port.gamepads.length === 0);
+        (pro3Port && pro3Port.pro3?.state !== 'active');
     const selectedReceiver = pro3Port?.target.kind === 'usb' && targetKey(pro3Port.target) === targetKey(target)
         ? pro3Port.target
         : adapterActive && target?.kind === 'usb' && ['2dc8:3100', '2dc8:3105', '2dc8:3106'].includes(target.id)
@@ -22034,7 +22496,8 @@ function Wizard() {
                                         !devices.usb.some((device) => targetKey(device.target) === targetKey(profile.binding)) && (jsxRuntimeExports.jsxs(Notice, { title: "The saved receiver is not connected.", children: [jsxRuntimeExports.jsx("p", { children: "You can review removing its saved USB wake policy while it is unplugged. Reconnect the receiver before enabling wake or starting a physical test." }), jsxRuntimeExports.jsx("button", { className: "button secondary small", disabled: !app.canChange || wakeBusy, onClick: () => {
                                                     if (profile.binding)
                                                         void reviewWake('enabled', true, profile.binding);
-                                                }, children: "Review saved wake policy restore" })] })), pairing && target && !selectedDevice && !finding && (jsxRuntimeExports.jsx(Notice, { tone: "warning", children: "Linux hasn\u2019t identified the selected device as a connected gamepad on this radio. Check its input mode, then choose Refresh Bluetooth." })), finding && !devices ? (jsxRuntimeExports.jsx(Loader, { label: "Looking for your controller\u2026" })) : devicesList.length ? (jsxRuntimeExports.jsx("div", { className: "device-list", children: devicesList.map((device, index) => (jsxRuntimeExports.jsx(DeviceCard, { device: device, selected: targetKey(target) === targetKey(device.target), choose: () => chooseTarget(device.target) }, targetKey(device.target) || index))) })) : pairing ? (!target && jsxRuntimeExports.jsx("p", { className: "subtle", children: "No gamepad connected on this radio yet." })) : (jsxRuntimeExports.jsx(Empty, { title: "Nothing connected yet.", children: "Turn on the controller, check its mode switch, and use a data-capable USB cable or its receiver. Then choose Look again." })), devices?.problems.map((problem) => (jsxRuntimeExports.jsx(Notice, { tone: "warning", children: problem }, problem))), !pairing && (jsxRuntimeExports.jsxs("label", { className: "check-field", children: [jsxRuntimeExports.jsx("input", { type: "checkbox", checked: allUsb, onChange: (event) => setAllUsb(event.target.checked) }), jsxRuntimeExports.jsx("span", { children: "Show all USB devices" })] }))] }), !pairing && (jsxRuntimeExports.jsxs("aside", { className: "panel guidance", children: [jsxRuntimeExports.jsx(Icon, { name: "controller" }), jsxRuntimeExports.jsx("h2", { children: "One connection at a time." }), jsxRuntimeExports.jsx("p", { children: "The controller picture is a label. This step links the exact receiver, cable, or Bluetooth connection detected on your PC." }), jsxRuntimeExports.jsx("p", { children: "Two identical receivers can appear separately. Unplug the one you want, choose Look again, then reconnect it if you need help telling them apart." })] }))] }), pro3Port && (jsxRuntimeExports.jsx(ReceiverWake, { device: pro3Port, selected: targetKey(target) === targetKey(pro3Port.target), busy: finding || wakeBusy, scan: () => void findDevices(), review: (undo) => void reviewWake('enabled', undo, undefined, !undo) })), hubPanels, usePro3 && target && (jsxRuntimeExports.jsx(Pro3Controls, { target: target, connected: !!selectedReceiver && Array.isArray(pro3Port?.gamepads) && pro3Port.gamepads.length === 1, onChange: invalidateTrial }, targetKey(target))), jsxRuntimeExports.jsxs("div", { className: "wizard-actions", children: [jsxRuntimeExports.jsx("span", { children: target ? targetLabel(target) : 'Choose a detected connection to continue.' }), jsxRuntimeExports.jsxs("button", { className: "button primary", disabled: !app.canChange || !canLink, onClick: () => {
+                                                }, children: "Review saved wake policy restore" })] })), pairing && target && !selectedDevice && !finding && (jsxRuntimeExports.jsx(Notice, { tone: "warning", children: "Linux hasn\u2019t identified the selected device as a connected gamepad on this radio. Check its input mode, then choose Refresh Bluetooth." })), finding && !devices ? (jsxRuntimeExports.jsx(Loader, { label: "Looking for your controller\u2026" })) : devicesList.length ? (jsxRuntimeExports.jsx("div", { className: "device-list", children: devicesList.map((device, index) => (jsxRuntimeExports.jsx(DeviceCard, { device: device, selected: targetKey(target) === targetKey(device.target), choose: () => chooseTarget(device.target) }, targetKey(device.target) || index))) })) : pairing ? (!target && jsxRuntimeExports.jsx("p", { className: "subtle", children: "No gamepad connected on this radio yet." })) : (jsxRuntimeExports.jsx(Empty, { title: "Nothing connected yet.", children: "Turn on the controller, check its mode switch, and use a data-capable USB cable or its receiver. Then choose Look again." })), devices?.problems.map((problem) => (jsxRuntimeExports.jsx(Notice, { tone: "warning", children: problem }, problem))), !pairing && (jsxRuntimeExports.jsxs("label", { className: "check-field", children: [jsxRuntimeExports.jsx("input", { type: "checkbox", checked: allUsb, onChange: (event) => setAllUsb(event.target.checked) }), jsxRuntimeExports.jsx("span", { children: "Show all USB devices" })] }))] }), !pairing && (jsxRuntimeExports.jsxs("aside", { className: "panel guidance", children: [jsxRuntimeExports.jsx(Icon, { name: "controller" }), jsxRuntimeExports.jsx("h2", { children: "One connection at a time." }), jsxRuntimeExports.jsx("p", { children: "The controller picture is a label. This step links the exact receiver, cable, or Bluetooth connection detected on your PC." }), jsxRuntimeExports.jsx("p", { children: "Two identical receivers can appear separately. Unplug the one you want, choose Look again, then reconnect it if you need help telling them apart." })] }))] }), pro3Port && (jsxRuntimeExports.jsx(ReceiverWake, { device: pro3Port, selected: targetKey(target) === targetKey(pro3Port.target), busy: finding || wakeBusy, scan: () => void findDevices(), review: (undo) => void reviewWake('enabled', undo, undefined, !undo) })), hubPanels, usePro3 && target && (jsxRuntimeExports.jsx(Pro3Controls, { target: target, supported: !!pro3Port || (!!profile?.binding && !selectedDevice &&
+                            targetKey(profile.binding) === targetKey(target) && target.kind === 'usb'), connected: !!selectedReceiver && pro3Port?.pro3?.can_check_layout === true, onChange: invalidateTrial }, targetKey(target))), jsxRuntimeExports.jsxs("div", { className: "wizard-actions", children: [jsxRuntimeExports.jsx("span", { children: target ? targetLabel(target) : 'Choose a detected connection to continue.' }), jsxRuntimeExports.jsxs("button", { className: "button primary", disabled: !app.canChange || !canLink, onClick: () => {
                                     void useConnection();
                                 }, children: ["Use this connection ", jsxRuntimeExports.jsx(Icon, { name: "arrow" })] })] })] })), step === 2 && (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx(Heading, { eyebrow: "A LITTLE WAKE-UP CALL", title: "Wake up, ready to play.", actions: nativeBluetooth && (jsxRuntimeExports.jsxs("button", { className: "button secondary", disabled: finding || wakeBusy || !app.canChange, onClick: () => void findDevices(), children: [jsxRuntimeExports.jsx(Icon, { name: "refresh" }), " Check again"] })), children: nativeBluetooth
                             ? 'Check the controller and its radio separately. Keep a keyboard handy for the sleep test.'
@@ -22086,7 +22549,9 @@ function Wizard() {
                                                     await app.refresh();
                                                 }
                                             },
-                                        }), children: "Apply reviewed setup" }), jsxRuntimeExports.jsx("button", { className: "text-button", onClick: () => app.navigate('help'), children: "Need help?" })] })] })) : (jsxRuntimeExports.jsx(Notice, { tone: "warning", children: "The setup check is not available. Choose Check again after reviewing the message above." }))), standardSetup && plan?.pro3_layout_saved ? (jsxRuntimeExports.jsx(Notice, { children: "Your saved Pro 3 layout handles Home + X when active. Skip the Steam mapping to avoid a second refresh when the controller connects." })) : usePro3 && !plan ? (jsxRuntimeExports.jsx(Notice, { children: "Check your Pro 3 layout before adding a Steam shortcut. It may already handle Home + X." })) : (!noHome(modelId) && jsxRuntimeExports.jsx(ShortcutTools, { compact: true, onStart: invalidateTrial })), jsxRuntimeExports.jsxs("div", { className: "wizard-actions", children: [jsxRuntimeExports.jsx("span", { children: "Continue whenever you\u2019re ready to test. Navigation makes no changes." }), jsxRuntimeExports.jsxs("button", { className: "button primary", onClick: () => chooseStep(4), children: ["Continue to testing ", jsxRuntimeExports.jsx(Icon, { name: "arrow" })] })] })] })), step === 4 && (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx(Heading, { eyebrow: "THE PART THAT COUNTS", title: "Give it a real-world try.", children: "Run these tests on the TV or monitor you\u2019ll play on. Check the picture and sound there, then record what happened." }), nativeBluetooth ? (jsxRuntimeExports.jsx(Notice, { title: "Test a fresh Bluetooth connection", children: "Check the controller input first. Leave it connected until the PC is asleep. Steady controller lights alone don\u2019t confirm wake. Reconnect the controller before saving results." })) : path !== 'wired' && (jsxRuntimeExports.jsxs(Notice, { title: "Turn the controller off before each wake test", children: ["Check input while the PC is awake. Putting the PC to sleep can leave the controller connected. ", target?.kind === 'usb' && 'Leave the receiver plugged in. ', "Follow the steps under Sleep & wake to test a fresh connection.", profile?.wake_launch && ' Watch for one TV refresh and Big Picture. Repeat with a keyboard wake and leave the controller off.'] })), usePro3 && target?.kind === 'usb' && (jsxRuntimeExports.jsx(Notice, { title: "Test your Pro 3 layout with the PC awake first", children: "Check A, B, X and Y in Steam. With a layout active, the first tap of Home (\u2665) refreshes the displays. Hold \u2665 and tap X to repeat and request Big Picture. A refresh can interrupt HDMI audio. Save your work before \u2665 + B puts the PC to sleep." })), profile && (jsxRuntimeExports.jsx(FirmwarePanel, { profile: profile }, app.profiles.revision)), jsxRuntimeExports.jsx(TrialTools, { target: target, modelId: modelId, path: path, pro3Profile: usePro3 && profile && targetKey(profile.binding) === targetKey(target)
+                                        }), children: "Apply reviewed setup" }), jsxRuntimeExports.jsx("button", { className: "text-button", onClick: () => app.navigate('help'), children: "Need help?" })] })] })) : (jsxRuntimeExports.jsx(Notice, { tone: "warning", children: "The setup check is not available. Choose Check again after reviewing the message above." }))), standardSetup && plan?.pro3_layout_saved ? (jsxRuntimeExports.jsx(Notice, { children: "Your saved Pro 3 layout handles Home + X when active. Skip the Steam mapping to avoid a second refresh when the controller connects." })) : usePro3 && !plan ? (jsxRuntimeExports.jsx(Notice, { children: "Check your Pro 3 layout before adding a Steam shortcut. It may already handle Home + X." })) : (!noHome(modelId) && jsxRuntimeExports.jsx(ShortcutTools, { compact: true, onStart: invalidateTrial })), jsxRuntimeExports.jsxs("div", { className: "wizard-actions", children: [jsxRuntimeExports.jsx("span", { children: "Continue whenever you\u2019re ready to test. Navigation makes no changes." }), jsxRuntimeExports.jsxs("button", { className: "button primary", onClick: () => chooseStep(4), children: ["Continue to testing ", jsxRuntimeExports.jsx(Icon, { name: "arrow" })] })] })] })), step === 4 && (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx(Heading, { eyebrow: "THE PART THAT COUNTS", title: "Give it a real-world try.", children: "Run these tests on the TV or monitor you\u2019ll play on. Check the picture and sound there, then record what happened." }), nativeBluetooth ? (jsxRuntimeExports.jsx(Notice, { title: "Test a fresh Bluetooth connection", children: "Check the controller input first. Leave it connected until the PC is asleep. Steady controller lights alone don\u2019t confirm wake. Reconnect the controller before saving results." })) : path !== 'wired' && (jsxRuntimeExports.jsxs(Notice, { title: "Turn the controller off before each wake test", children: ["Check input while the PC is awake. Putting the PC to sleep can leave the controller connected. ", target?.kind === 'usb' && 'Leave the receiver plugged in. ', "Follow the steps under Sleep & wake to test a fresh connection.", profile?.wake_launch && ' Watch for one TV refresh and Big Picture. Repeat with a keyboard wake and leave the controller off.'] })), usePro3 && target?.kind === 'usb' && (jsxRuntimeExports.jsx(Notice, { title: "Test your Pro 3 layout with the PC awake first", children: "Check A, B, X and Y in Steam. With a layout active, the first tap of Home (\u2665) refreshes the displays. Hold \u2665 and tap X to run your TV shortcut with your saved Big Picture settings. A refresh can interrupt HDMI audio. Save your work before \u2665 + B puts the PC to sleep." })), profile && (jsxRuntimeExports.jsx(FirmwarePanel, { profile: profile }, app.profiles.revision)), jsxRuntimeExports.jsx(TrialTools, { target: target, modelId: modelId, path: path, pro3Profile: usePro3 && profile && target &&
+                            targetKey(profile.binding) === targetKey(target) &&
+                            targetKey(pro3Port?.pro3?.sleep_active_target ?? null) === targetKey(target)
                             ? profile.id : undefined, adapterProfile: viaAdapter(path) && profile && targetKey(profile.binding) === targetKey(target)
                             ? profile.id : undefined, onStart: invalidateTrial, onTrial: async () => {
                             if (selectedKey.current !== targetKey(target))
@@ -22139,230 +22604,13 @@ function ReceiverWake({ device, selected, busy, scan, review, }) {
     const policy = device.wake_policy;
     const { hub, root, direct } = receiverPath(device);
     const active = Array.isArray(device.gamepads) && device.gamepads.length > 0;
-    const available = policy?.manageable === true && device.wakeup === 'disabled' && policy.managed === false;
+    const available = device.pro3?.can_try_receiver_wake === true;
     const restore = policy?.managed === true &&
         policy.persistent === false &&
         policy.include_parents === false &&
         device.target.kind === 'usb' &&
         policy.managed_identity === device.target.id;
     return (jsxRuntimeExports.jsxs("section", { className: "panel", "aria-label": "Receiver wake", children: [jsxRuntimeExports.jsxs("div", { className: "section-heading", children: [jsxRuntimeExports.jsx("h2", { children: "Receiver wake" }), jsxRuntimeExports.jsx("button", { className: "text-button", disabled: busy, onClick: scan, children: "Check receiver wake" })] }), jsxRuntimeExports.jsxs("p", { "aria-live": "polite", children: [targetLabel(device.target), " \u00B7 ", active ? 'Gamepad detected' : 'No gamepad input', direct ? ' · Direct USB connection' : hub ? ' · Via hub ' + text(hub.port) : '', jsxRuntimeExports.jsx("br", {}), "Receiver wake \u00B7 ", text(device.wakeup, 'unknown'), root && ' · Shared root hub ' + text(root.port) + ' · ' + text(root.wakeup, 'unknown')] }), !active && (jsxRuntimeExports.jsx("p", { children: "To save a connection, turn on the pad, choose Look again and select its active receiver." })), !selected ? (jsxRuntimeExports.jsx(Notice, { tone: "warning", children: "The USB ID changed. Select the current receiver card to review it. Your saved layout still uses its original port and ID." })) : (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [missingWakeSwitch(device) ? (jsxRuntimeExports.jsx(Pro3WakeHint, { device: device })) : text(policy?.reason) ? (jsxRuntimeExports.jsx("p", { children: text(policy?.reason) })) : available ? (jsxRuntimeExports.jsx("p", { children: "Try this receiver alone. This leaves USB hubs and your saved connection unchanged." })) : device.wakeup === 'enabled' ? (jsxRuntimeExports.jsx("p", { children: "Wake is enabled. Test sleep separately to check whether the PC wakes." })) : (jsxRuntimeExports.jsx("p", { children: "Review the current policy in USB wake before changing it." })), (available || restore) && (jsxRuntimeExports.jsx("button", { className: "button secondary", disabled: !app.canChange || busy, onClick: () => review(restore), children: restore ? 'Review receiver restore' : 'Review receiver-only test' }))] }))] }));
-}
-function Pro3ButtonTest({ target, state, lock, }) {
-    const app = useApp();
-    const [session, setSession] = reactExports.useState(null);
-    const [result, setResult] = reactExports.useState(null);
-    const layout = state.current;
-    reactExports.useEffect(() => {
-        if (!session)
-            return;
-        lock(true);
-        const { review } = session;
-        const cutoff = session.until + 3000;
-        let until = session.until;
-        let stopped = false;
-        let timer, watchdog;
-        const finish = (last) => {
-            if (stopped)
-                return;
-            stopped = true;
-            setResult(last);
-            setSession(null);
-        };
-        const lost = () => finish('lost');
-        const poll = async () => {
-            if (stopped)
-                return;
-            const sent = Date.now();
-            try {
-                const live = await app.client.read('pro3_check', { target });
-                if (stopped)
-                    return;
-                const test = live.test;
-                if (!test || live.test_review !== review || !live.running || live.problem ||
-                    live.current !== layout || document.hidden || Date.now() - sent > 1500)
-                    return lost();
-                if (!test.ready || test.remaining <= 0)
-                    return finish({ ...test, ready: false });
-                if (Date.now() > cutoff)
-                    return lost();
-                // A delayed receipt or read must never extend the service's test window.
-                until = Math.min(until, sent + test.remaining * 1000);
-                const remaining = Math.max(0, Math.floor((until - Date.now()) / 1000));
-                setResult({ ...test, remaining });
-                window.clearTimeout(watchdog);
-                watchdog = window.setTimeout(lost, 2000);
-                // Leave room for a 1.5-second read within the two-second watchdog.
-                timer = window.setTimeout(poll, 400);
-            }
-            catch {
-                lost();
-            }
-        };
-        document.addEventListener('visibilitychange', lost);
-        watchdog = window.setTimeout(lost, 2000);
-        void poll();
-        return () => {
-            stopped = true;
-            window.clearTimeout(timer);
-            window.clearTimeout(watchdog);
-            document.removeEventListener('visibilitychange', lost);
-            lock(false);
-        };
-    }, [session, app.client, target, layout, lock]);
-    function review() {
-        app.confirm({
-            title: 'Test Home shortcuts for 20 seconds?',
-            description: 'Close games and keep the controller connected. Wait for Ready before pressing buttons. Stop when prompted or if the connection drops.',
-            summary: `${targetLabel(target)} · ${layout === 'switch' ? 'Nintendo Switch Pro' : 'XInput'}
-PudgyPad pauses this layout’s TV refresh, Steam and sleep shortcuts during the test. Outside the test, Home + B can put the PC to sleep immediately.`,
-            button: 'Start 20-second test',
-            onConfirm: async () => {
-                const until = Date.now() + 20000;
-                const next = await app.run('pro3_test', { target, confirm: true, review: state.test_review }, 'Test Pro 3 buttons');
-                // Operation receipts can be replayed. Only a fresh read can show Ready.
-                if (next?.test?.ready && next.test_review && Date.now() < until)
-                    setSession({ review: next.test_review, until });
-                else
-                    setResult('lost');
-            },
-        });
-    }
-    if (result === 'lost')
-        return (jsxRuntimeExports.jsx(Notice, { tone: "warning", title: "Release the buttons. Test unconfirmed.", children: "Home + B may put the PC to sleep. Reconnect the controller and choose Check again." }));
-    const complete = result?.home && result.refresh && result.suspend;
-    const ready = result?.ready && result.remaining > 5 && !complete;
-    return (jsxRuntimeExports.jsxs("section", { "aria-label": "Pro 3 button test", children: [jsxRuntimeExports.jsx("h3", { children: "Test Home shortcuts" }), result ? (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx(Notice, { tone: ready ? 'success' : 'warning', title: ready ? `Ready · ${result.remaining} seconds left` : 'Release all buttons now.', children: ready
-                            ? 'Tap Home (♥) once. For each pair, hold ♥ and tap the face button within three seconds. Release both before the next pair.'
-                            : result.ready
-                                ? `${complete ? 'All three detected.' : 'The test is finishing.'} ${result.remaining} seconds left.`
-                                : 'Test ended. Home + B can suspend the PC again. Wait a moment, then choose Check again for another test.' }), jsxRuntimeExports.jsx("dl", { className: "fact-list", "aria-live": "polite", children: [
-                            ['Home (♥)', result.home],
-                            [layout === 'switch' ? '♥ + X (top)' : '♥ + X (left)', result.refresh],
-                            [layout === 'switch' ? '♥ + B (bottom)' : '♥ + B (right)', result.suspend],
-                        ].map(([name, seen]) => (jsxRuntimeExports.jsxs("div", { children: [jsxRuntimeExports.jsx("dt", { children: name }), jsxRuntimeExports.jsx("dd", { children: seen ? 'Detected' : 'Not detected' })] }, name))) })] })) : session ? (jsxRuntimeExports.jsx("p", { children: "Keep buttons released while PudgyPad checks the connection." })) : state.test?.ready ? (jsxRuntimeExports.jsx("p", { children: "A test is already running. Release the buttons and choose Check again after it ends." })) : (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx("p", { children: "Check the buttons without triggering this layout\u2019s shortcuts. Wait for Ready." }), jsxRuntimeExports.jsx("button", { className: "button secondary", disabled: !app.canChange, onClick: review, children: "Review button test" })] }))] }));
-}
-function Pro3Controls({ target, connected, onChange, }) {
-    const app = useApp();
-    const [state, setState] = reactExports.useState(null);
-    const [busy, setBusy] = reactExports.useState(false);
-    const [testing, setTesting] = reactExports.useState(false);
-    const [checkError, setCheckError] = reactExports.useState('');
-    const [toolsError, setToolsError] = reactExports.useState('');
-    const generation = reactExports.useRef(0);
-    const supported = target.kind === 'usb' && ['2dc8:310b', '2dc8:3109'].includes(target.id);
-    const check = reactExports.useCallback(async () => {
-        if (!supported)
-            return;
-        const id = ++generation.current;
-        setBusy(true);
-        setState(null);
-        setCheckError('');
-        try {
-            const next = await app.client.read('pro3_check', { target });
-            if (id === generation.current) {
-                setState(next);
-                if (!next.needs_evdev)
-                    setToolsError('');
-            }
-        }
-        catch (error) {
-            if (id === generation.current)
-                setCheckError(error instanceof Error ? error.message : 'Could not check the receiver.');
-        }
-        finally {
-            if (id === generation.current)
-                setBusy(false);
-        }
-    }, [supported, target, app.client]);
-    reactExports.useEffect(() => {
-        void check();
-        return () => {
-            generation.current++;
-        };
-    }, [check]);
-    async function tools() {
-        const id = ++generation.current;
-        setBusy(true);
-        setToolsError('');
-        const reportFailure = (error) => {
-            if (id === generation.current)
-                setToolsError(error instanceof Error ? error.message : 'Could not verify the input tools.');
-        };
-        try {
-            const plan = await app.client.read('dependencies_check', { features: ['pro3'] });
-            if (id !== generation.current)
-                return;
-            if (plan.ready)
-                return void check();
-            if (!plan.can_install)
-                return setToolsError(plan.summary);
-            app.confirm({
-                title: 'Install the Pro 3 input tools?',
-                description: 'Review the system packages. Your desktop may ask for administrator approval.',
-                summary: plan.summary,
-                button: 'Install tools',
-                onConfirm: async () => {
-                    if (id !== generation.current)
-                        return;
-                    try {
-                        // Keep the actual install error beside the receiver, even at TV zoom.
-                        const result = await app.client.mutate('dependencies_install', { features: plan.features, review: plan.review, confirm: true }, 'Install Pro 3 tools');
-                        if (id !== generation.current)
-                            return;
-                        if (!result.ready)
-                            return setToolsError(result.summary || 'Input tools are still missing.');
-                        await check();
-                    }
-                    catch (error) {
-                        reportFailure(error);
-                    }
-                },
-            });
-        }
-        catch (error) {
-            reportFailure(error);
-        }
-        finally {
-            if (id === generation.current)
-                setBusy(false);
-        }
-    }
-    function choose(layout) {
-        const plan = state?.choices[layout];
-        if (!plan)
-            return;
-        const id = generation.current;
-        const off = layout === 'off';
-        app.confirm({
-            title: off ? 'Return to the receiver’s original input?' : 'Use this layout and Home shortcuts?',
-            description: off
-                ? 'Close your game before changing controllers.'
-                : 'Save your game first. This takes over the selected gamepad and enables a sleep shortcut.',
-            summary: plan.summary,
-            button: off ? 'Turn off layout' : 'Apply layout',
-            danger: !off,
-            onConfirm: async () => {
-                if (id !== generation.current)
-                    return;
-                onChange();
-                const next = await app.run('pro3_apply', { target, layout, review: plan.review, confirm: true }, 'Update Pro 3 layout');
-                if (id !== generation.current)
-                    return;
-                if (next)
-                    setState(next);
-                else
-                    await check();
-            },
-        });
-    }
-    if (!supported)
-        return (jsxRuntimeExports.jsx(Notice, { title: "Choose the 2.4 GHz receiver", children: "If Linux shows only a generic Switch Pro, fully exit Steam. Leave the rear switch on S/X, reconnect the receiver and power the controller back on. Choose Look again. Select the named Pro 3 receiver with controller input before reopening Steam. A generic Switch device cannot be identified safely." }));
-    return (jsxRuntimeExports.jsxs("section", { className: "panel", "aria-label": "Pro 3 controls", children: [jsxRuntimeExports.jsxs("div", { className: "section-heading", children: [jsxRuntimeExports.jsx("h2", { children: "Pro 3 button layout" }), jsxRuntimeExports.jsx("button", { className: "text-button", disabled: busy || testing, onClick: () => void check(), children: "Check again" })] }), jsxRuntimeExports.jsxs("p", { className: "subtle", children: [targetLabel(target), state?.source && ' · Linux driver ' + state.source] }), busy && jsxRuntimeExports.jsx(Loader, { label: "Checking the receiver\u2026" }), checkError ? (jsxRuntimeExports.jsx("div", { role: "alert", children: jsxRuntimeExports.jsx(Notice, { tone: "warning", children: checkError }) })) : state?.needs_evdev && toolsError ? (jsxRuntimeExports.jsx("div", { role: "alert", children: jsxRuntimeExports.jsxs(Notice, { tone: "warning", title: "Check the Pro 3 input tools", children: [toolsError, app.canChange && (jsxRuntimeExports.jsxs("p", { children: ["If desktop installation fails, run ", jsxRuntimeExports.jsx("code", { children: "pudgypad deps --features pro3 --apply" }), ' ', "in a terminal as your desktop user. Then choose Check again."] }))] }) })) : state?.problem ? (jsxRuntimeExports.jsx(Notice, { tone: "warning", children: state.problem })) : null, state?.needs_evdev && (jsxRuntimeExports.jsx("button", { className: "button secondary", disabled: !app.canChange || busy, onClick: () => void tools(), children: "Review input tools" })), state && (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx("p", { children: state.current === 'off'
-                            ? 'Original input · no layout saved'
-                            : (state.running ? 'Active' : 'Saved, waiting for input') +
-                                ' · ' +
-                                (state.current === 'switch' ? 'Nintendo Switch Pro' : 'XInput') }), state.choices.xinput && (jsxRuntimeExports.jsx("p", { children: "Choose where A goes. Nintendo puts A on the right and X on top. XInput puts A on the bottom and X on the left. Both use an Xbox-compatible virtual pad at login. The receiver firmware and Steam settings stay unchanged." })), jsxRuntimeExports.jsx("div", { className: "button-row", children: ['switch', 'xinput', 'off'].map((layout) => state.choices[layout] && (jsxRuntimeExports.jsx("button", { className: layout === state.current ? 'button primary' : 'button secondary', "aria-pressed": layout === state.current, disabled: !app.canChange || busy || testing || state.test?.ready ||
-                                (layout === state.current && state.running), onClick: () => choose(layout), children: layout === 'switch' ? 'Nintendo Switch Pro' : layout === 'xinput' ? 'XInput' : 'Turn off layout' }, layout))) }), state.current !== 'off' && !testing && (jsxRuntimeExports.jsxs(Notice, { children: ["Outside a test, Home (\u2665) + B immediately suspends the PC. Home + X refreshes the TV and requests Big Picture.", state.current === 'switch' ? ' B is below, X is on top.' : ' B is on the right, X is on the left.', ' ', "After sleep, reconnect first. USB wake depends on your hardware. If Steam gets double presses, turn off the layout."] })), connected && state.running && !state.problem && state.current !== 'off' && (state.test_review && state.test ? (jsxRuntimeExports.jsx(Pro3ButtonTest, { target: target, state: state, lock: setTesting })) : (jsxRuntimeExports.jsx("p", { children: "To use the button test after updating PudgyPad, sign out of your desktop and back in." })))] }))] }));
 }
 function DeviceCard({ device, selected, choose, }) {
     return (jsxRuntimeExports.jsxs("article", { className: `device-card ${selected ? 'chosen' : ''}`, children: [jsxRuntimeExports.jsxs("button", { className: "device-select", "aria-pressed": selected, onClick: choose, children: [jsxRuntimeExports.jsx("span", { className: "device-icon", children: jsxRuntimeExports.jsx(Icon, { name: device.target.kind === 'usb' ? 'usb' : 'bluetooth' }) }), jsxRuntimeExports.jsxs("span", { children: [jsxRuntimeExports.jsx("strong", { children: deviceName(device) }), jsxRuntimeExports.jsx("small", { children: targetLabel(device.target) }), jsxRuntimeExports.jsx("span", { className: "subtle", children: device.target.kind === 'bluetooth'
@@ -22413,7 +22661,7 @@ function TrialTools({ target, modelId, path, pro3Profile, adapterProfile, onStar
             setCheckingHdmi(false);
         }
     };
-    const pro3Sleep = pro3Profile && target?.kind === 'usb' && target.id === '2dc8:310b';
+    const pro3Sleep = !!pro3Profile;
     const bluetoothSleep = target?.kind === 'bluetooth';
     const wakeTest = path === 'wired' ? null : wirelessTest(modelId, !!pro3Sleep);
     const bluetoothSteps = modelId.startsWith('nso-')
@@ -22432,7 +22680,7 @@ function TrialTools({ target, modelId, path, pro3Profile, adapterProfile, onStar
     };
     const reviewSleep = async () => {
         const generation = ++sleepReview.current;
-        let idle = false;
+        let idleId = '';
         const adapterSleep = adapterProfile && target?.kind === 'usb' && target.id === '2dc8:3106';
         if ((pro3Sleep || adapterSleep) && target?.kind === 'usb') {
             setCheckingSleep(true);
@@ -22443,13 +22691,16 @@ function TrialTools({ target, modelId, path, pro3Profile, adapterProfile, onStar
                 const receiver = devices.usb.find((item) => item.target.kind === 'usb' && item.target.port === target.port);
                 const name = pro3Sleep ? 'Pro 3' : '8BitDo adapter';
                 if (receiver?.target.kind !== 'usb' ||
-                    (pro3Sleep && receiver.name?.toLowerCase() !== '8bitdo pro 3 receiver')) {
+                    (pro3Sleep && targetKey(receiver.pro3?.sleep_active_target ?? null) !== targetKey(target))) {
                     throw new Error(`Check the saved ${name} port in Connect before testing sleep.`);
                 }
-                idle = receiver.kind === 'receiver' && Array.isArray(receiver.gamepads) &&
-                    receiver.gamepads.length === 0 && (pro3Sleep ? receiver.target.id === '2dc8:3109'
-                    : receiver.target.id === '2dc8:3107' && receiver.name?.toLowerCase() === 'idle');
-                if (!idle && receiver.target.id !== target.id)
+                const docked = pro3Sleep ? receiver.pro3?.state === 'docked'
+                    : receiver.kind === 'receiver' && Array.isArray(receiver.gamepads) &&
+                        receiver.gamepads.length === 0 && receiver.target.id === '2dc8:3107' &&
+                        receiver.name?.toLowerCase() === 'idle';
+                if (docked)
+                    idleId = receiver.target.id;
+                if (!docked && receiver.target.id !== target.id)
                     throw new Error(`Wait for the ${name} receiver to settle, then try the sleep test again.`);
             }
             catch (error) {
@@ -22467,13 +22718,13 @@ function TrialTools({ target, modelId, path, pro3Profile, adapterProfile, onStar
                     ? `Stay connected until the PC sleeps. ${bluetoothSteps} ${wakeTest.after} `
                     : `Check that the controller is off before confirming. ${wakeTest.after} `) : '') +
                 'Check whether the PC wakes before touching another device.',
-            summary: idle && target?.kind === 'usb'
-                ? `Idle ${pro3Sleep ? 'Pro 3' : 'adapter'} on USB ${target.port} · ${pro3Sleep ? '2dc8:3109' : '2dc8:3107'}. Keep the active connection saved as ${target.id}. Reconnect the pad before saving results.`
+            summary: idleId && target?.kind === 'usb'
+                ? `Idle ${pro3Sleep ? 'Pro 3' : 'adapter'} on USB ${target.port} · ${idleId}. Keep the active connection saved as ${target.id}. Reconnect the pad before saving results.`
                 : undefined,
             button: 'Save work done — sleep now',
             danger: true,
-            onConfirm: async () => runTrial('suspend', idle && adapterSleep ? { confirm: true, idle_adapter_profile: adapterProfile } :
-                idle ? { confirm: true, idle_pro3_profile: pro3Profile } : { confirm: true }, 'Test sleep and wake'),
+            onConfirm: async () => runTrial('suspend', idleId && adapterSleep ? { confirm: true, idle_adapter_profile: adapterProfile } :
+                idleId ? { confirm: true, idle_pro3_profile: pro3Profile } : { confirm: true }, 'Test sleep and wake'),
         });
     };
     const resume = async () => {
@@ -22557,6 +22808,39 @@ function App({ client, session }) {
     const [starting, setStarting] = reactExports.useState(true), [error, setError] = reactExports.useState(null), [message, setMessage] = reactExports.useState(null);
     const [confirmation, setConfirmation] = reactExports.useState(null), [editing, setEditing] = reactExports.useState(null), [zoom, setZoom] = reactExports.useState(initialZoom), [helpOpen, setHelpOpen] = reactExports.useState(false);
     const [refreshing, setRefreshing] = reactExports.useState(false);
+    const [devices, setDevices] = reactExports.useState(null);
+    const devicesRead = reactExports.useRef(0);
+    const refreshDevices = reactExports.useCallback(async () => {
+        const generation = ++devicesRead.current;
+        try {
+            const result = await client.read('devices');
+            if (generation === devicesRead.current)
+                setDevices(result);
+        }
+        catch {
+            // Manual setup remains available if discovery is unavailable.
+            if (generation === devicesRead.current)
+                setDevices(null);
+        }
+    }, [client]);
+    reactExports.useEffect(() => {
+        if (view !== 'home' || starting || connection.connection !== 'ready')
+            return;
+        void refreshDevices();
+        const recheck = () => {
+            if (!document.hidden)
+                void refreshDevices();
+        };
+        window.addEventListener('gamepadconnected', recheck);
+        window.addEventListener('gamepaddisconnected', recheck);
+        document.addEventListener('visibilitychange', recheck);
+        return () => {
+            devicesRead.current++;
+            window.removeEventListener('gamepadconnected', recheck);
+            window.removeEventListener('gamepaddisconnected', recheck);
+            document.removeEventListener('visibilitychange', recheck);
+        };
+    }, [view, starting, connection.connection, refreshDevices]);
     const back = reactExports.useRef(() => { });
     const pageHasLoaded = reactExports.useRef(false);
     const report = reactExports.useCallback((error) => {
@@ -22739,7 +23023,9 @@ function App({ client, session }) {
                                                     ? 'Session ended'
                                                     : 'Waiting for this PC' }), jsxRuntimeExports.jsxs("div", { className: "topbar-actions", children: [jsxRuntimeExports.jsxs("label", { className: "zoom-control", children: [jsxRuntimeExports.jsx("span", { children: "Size" }), jsxRuntimeExports.jsxs("select", { "aria-label": "Interface size", value: zoom, onChange: (event) => setZoom(event.target.value), children: [jsxRuntimeExports.jsx("option", { value: "100", children: "100%" }), jsxRuntimeExports.jsx("option", { value: "125", children: "125%" }), jsxRuntimeExports.jsx("option", { value: "150", children: "150%" }), jsxRuntimeExports.jsx("option", { value: "200", children: "200%" })] })] }), jsxRuntimeExports.jsx("button", { className: "icon-button", "aria-label": "Refresh current state", disabled: refreshing || starting, onClick: () => {
                                                     void refresh();
-                                                }, children: jsxRuntimeExports.jsx(Icon, { name: "refresh", className: refreshing ? 'spin' : '' }) })] })] }), jsxRuntimeExports.jsxs("main", { id: "main", className: "main-content", children: [connection.connection === 'expired' && (jsxRuntimeExports.jsx(Notice, { tone: "warning", title: "Reopen PudgyPad from your launcher.", children: "This tab\u2019s local session has ended. Your setup and pending request IDs are saved; opening the app again reconnects safely." })), error && (jsxRuntimeExports.jsxs("div", { className: "alert error", role: "alert", children: [jsxRuntimeExports.jsx(Icon, { name: "warning" }), jsxRuntimeExports.jsx("span", { children: error }), jsxRuntimeExports.jsx("button", { className: "icon-button", "aria-label": "Dismiss message", onClick: () => setError(null), children: jsxRuntimeExports.jsx(Icon, { name: "close" }) })] })), message && (jsxRuntimeExports.jsxs("div", { className: "alert success", role: "status", children: [jsxRuntimeExports.jsx(Icon, { name: "check" }), jsxRuntimeExports.jsx("span", { children: message }), jsxRuntimeExports.jsx("button", { className: "icon-button", "aria-label": "Dismiss success message", onClick: () => setMessage(null), children: jsxRuntimeExports.jsx(Icon, { name: "close" }) })] })), !starting && (jsxRuntimeExports.jsx(PendingRequests, { state: connection, client: client, refresh: refresh, report: report })), starting ? (jsxRuntimeExports.jsx(Loader, { label: "Getting your controllers and settings ready\u2026" })) : view === 'setup' ? (jsxRuntimeExports.jsx(Wizard, {}, selected?.id || 'new')) : view === 'settings' ? (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [profiles.profiles.some((item) => item.wake_launch) && (jsxRuntimeExports.jsx(Notice, { title: "Controller wake is selected", children: "Your resume helper waits for a linked controller with automatic launch turned on. To restore the usual display and Steam routine, turn off automatic launch for each controller in My controllers \u2192 Edit \u2192 Controller wake & shortcuts." })), jsxRuntimeExports.jsx(SettingsPage, {})] })) : view === 'bluetooth' ? (jsxRuntimeExports.jsx(BluetoothPage, {})) : view === 'history' ? (jsxRuntimeExports.jsx(HistoryPage, {})) : view === 'help' ? (jsxRuntimeExports.jsx(HelpPage, {})) : view === 'controllers' ? (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx(Heading, { eyebrow: "YOUR PLAYERS", title: "A controller for everyone.", actions: jsxRuntimeExports.jsxs("button", { className: "button primary", disabled: !catalog, onClick: () => navigate('setup', null), children: [jsxRuntimeExports.jsx(Icon, { name: "plus" }), "Add a controller"] }), children: "Make each controller easy to find. Keep its setup and test results together." }), jsxRuntimeExports.jsx(ProfileGrid, { profiles: profiles, catalog: catalog, open: (profile) => navigate('setup', profile), edit: setEditing })] })) : (jsxRuntimeExports.jsx(Home, { status: status, profiles: profiles, catalog: catalog, navigate: navigate, edit: setEditing }))] }), jsxRuntimeExports.jsxs("footer", { className: "page-footer", children: [jsxRuntimeExports.jsxs("span", { children: [jsxRuntimeExports.jsx("kbd", { children: "Tab" }), " or arrow keys to move ", jsxRuntimeExports.jsx("span", { className: "footer-dot", children: "\u00B7" }), ' ', jsxRuntimeExports.jsx("kbd", { children: "Enter" }), " to choose"] }), jsxRuntimeExports.jsx("span", { children: "D-pad to move \u00B7 A to choose or apply \u00B7 B to cancel or go back" })] })] })] }), confirmation && (jsxRuntimeExports.jsx(ConfirmDialog, { request: confirmation, onClose: () => setConfirmation(null) }, confirmation.title)), editing && (jsxRuntimeExports.jsx(ProfileEditor, { profile: editing, update: setEditing, catalog: catalog, revision: profiles.revision, canChange: canChange, run: run, refresh: refreshProfiles, close: () => setEditing(null), confirm: setConfirmation })), helpOpen && jsxRuntimeExports.jsx(HelpDialog, { close: () => setHelpOpen(false) })] }));
+                                                    if (view === 'home')
+                                                        void refreshDevices();
+                                                }, children: jsxRuntimeExports.jsx(Icon, { name: "refresh", className: refreshing ? 'spin' : '' }) })] })] }), jsxRuntimeExports.jsxs("main", { id: "main", className: "main-content", children: [connection.connection === 'expired' && (jsxRuntimeExports.jsx(Notice, { tone: "warning", title: "Reopen PudgyPad from your launcher.", children: "This tab\u2019s local session has ended. Your setup and pending request IDs are saved; opening the app again reconnects safely." })), error && (jsxRuntimeExports.jsxs("div", { className: "alert error", role: "alert", children: [jsxRuntimeExports.jsx(Icon, { name: "warning" }), jsxRuntimeExports.jsx("span", { children: error }), jsxRuntimeExports.jsx("button", { className: "icon-button", "aria-label": "Dismiss message", onClick: () => setError(null), children: jsxRuntimeExports.jsx(Icon, { name: "close" }) })] })), message && (jsxRuntimeExports.jsxs("div", { className: "alert success", role: "status", children: [jsxRuntimeExports.jsx(Icon, { name: "check" }), jsxRuntimeExports.jsx("span", { children: message }), jsxRuntimeExports.jsx("button", { className: "icon-button", "aria-label": "Dismiss success message", onClick: () => setMessage(null), children: jsxRuntimeExports.jsx(Icon, { name: "close" }) })] })), !starting && (jsxRuntimeExports.jsx(PendingRequests, { state: connection, client: client, refresh: refresh, report: report })), starting ? (jsxRuntimeExports.jsx(Loader, { label: "Getting your controllers and settings ready\u2026" })) : view === 'setup' ? (jsxRuntimeExports.jsx(Wizard, {}, selected?.id || 'new')) : view === 'settings' ? (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [profiles.profiles.some((item) => item.wake_launch) && (jsxRuntimeExports.jsx(Notice, { title: "Controller wake is selected", children: "Your resume helper waits for a linked controller with automatic launch turned on. To restore the usual display and Steam routine, turn off automatic launch for each controller in My controllers \u2192 Edit \u2192 Controller wake & shortcuts." })), jsxRuntimeExports.jsx(SettingsPage, {})] })) : view === 'bluetooth' ? (jsxRuntimeExports.jsx(BluetoothPage, {})) : view === 'history' ? (jsxRuntimeExports.jsx(HistoryPage, {})) : view === 'help' ? (jsxRuntimeExports.jsx(HelpPage, {})) : view === 'controllers' ? (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx(Heading, { eyebrow: "YOUR PLAYERS", title: "A controller for everyone.", actions: jsxRuntimeExports.jsxs("button", { className: "button primary", disabled: !catalog, onClick: () => navigate('setup', null), children: [jsxRuntimeExports.jsx(Icon, { name: "plus" }), "Add a controller"] }), children: "Make each controller easy to find. Keep its setup and test results together." }), jsxRuntimeExports.jsx(ProfileGrid, { profiles: profiles, catalog: catalog, open: (profile) => navigate('setup', profile), edit: setEditing })] })) : (jsxRuntimeExports.jsx(Home, { devices: devices, refreshDevices: refreshDevices, status: status, profiles: profiles, catalog: catalog, navigate: navigate, edit: setEditing }))] }), jsxRuntimeExports.jsxs("footer", { className: "page-footer", children: [jsxRuntimeExports.jsxs("span", { children: [jsxRuntimeExports.jsx("kbd", { children: "Tab" }), " or arrow keys to move ", jsxRuntimeExports.jsx("span", { className: "footer-dot", children: "\u00B7" }), ' ', jsxRuntimeExports.jsx("kbd", { children: "Enter" }), " to choose"] }), jsxRuntimeExports.jsx("span", { children: "D-pad to move \u00B7 A to choose or apply \u00B7 B to cancel or go back" })] })] })] }), confirmation && (jsxRuntimeExports.jsx(ConfirmDialog, { request: confirmation, onClose: () => setConfirmation(null) }, confirmation.title)), editing && (jsxRuntimeExports.jsx(ProfileEditor, { profile: editing, update: setEditing, catalog: catalog, revision: profiles.revision, canChange: canChange, run: run, refresh: refreshProfiles, close: () => setEditing(null), confirm: setConfirmation })), helpOpen && jsxRuntimeExports.jsx(HelpDialog, { close: () => setHelpOpen(false) })] }));
 }
 function HelpDialog({ close }) {
     const dialog = reactExports.useRef(null);
@@ -22754,7 +23040,7 @@ function HelpDialog({ close }) {
     return (jsxRuntimeExports.jsxs("dialog", { ref: dialog, className: "help-dialog", "aria-label": "Help & recovery", onCancel: (event) => {
             event.preventDefault();
             close();
-        }, children: [jsxRuntimeExports.jsxs("div", { className: "help-dialog-top", children: [jsxRuntimeExports.jsx("strong", { children: "Help & recovery" }), jsxRuntimeExports.jsxs("button", { className: "button secondary small", autoFocus: true, onClick: close, children: ["Close help ", jsxRuntimeExports.jsx(Icon, { name: "close" })] })] }), jsxRuntimeExports.jsx("p", { children: "For built-in Bluetooth, choose Connect \u2192 PC Bluetooth in setup. Pair the controller there, then check its wake permission and the radio\u2019s USB wake setting separately." }), jsxRuntimeExports.jsx("p", { children: "With a USB receiver, turn the controller off before each wake test and leave the receiver plugged in. With PC Bluetooth, keep the controller connected until the PC sleeps, then turn it off if needed. On Nintendo Switch Online controllers, tap SYNC once and release it. Holding it starts pairing. Once the PC is asleep, turn the controller back on in the same mode." }), jsxRuntimeExports.jsx("p", { children: "To use a controller without Home, try Start to reconnect. In My controllers, choose Edit \u2192 Controller wake & shortcuts to review launch options. Open Firmware & updates to check a linked device. Only the PC and adapter can wake the system. The shortcuts work while Linux is awake." }), jsxRuntimeExports.jsx("p", { children: "To repeat a TV refresh, open TV & Steam or Settings \u2192 TV refresh shortcut. Preview the PudgyPad community layout for Ctrl+Alt+Shift+R, or set up one button manually to keep your other Guide chords. An active Pro 3 layout already handles Home + X." }), jsxRuntimeExports.jsx("p", { children: "In TV & Steam or Settings, choose Console setup to review or undo startup, pointer and screen lock changes. Manage automatic login in KDE Login Screen. Keep login and locking protection on shared PCs." }), jsxRuntimeExports.jsx("p", { children: "To use Plex in Big Picture, choose Review Plex HTPC in Console setup. Exit Steam before changing the shortcut, artwork or controls. Select the Plex template in Steam to use it." }), jsxRuntimeExports.jsx("p", { children: "In Settings \u2192 Quiver layouts, choose the game and how your NSO Nintendo 64 controller connects. For Bluetooth, pair it with the PC first. Choose Check Quiver. An 8BitDo adapter in XInput mode also needs you to follow the button prompts. Copy the flags into the game\u2019s launch options in Quiver. Remove the copied flags to undo the layout." }), jsxRuntimeExports.jsx(HelpPage, {})] }));
+        }, children: [jsxRuntimeExports.jsxs("div", { className: "help-dialog-top", children: [jsxRuntimeExports.jsx("strong", { children: "Help & recovery" }), jsxRuntimeExports.jsxs("button", { className: "button secondary small", autoFocus: true, onClick: close, children: ["Close help ", jsxRuntimeExports.jsx(Icon, { name: "close" })] })] }), jsxRuntimeExports.jsx("p", { children: "With the Pro 3\u2019s 2.4 GHz receiver, Home lets you try a face button and open Big Picture. Next time, connect the same controller and press A on Open Big Picture. Use My controllers for layouts, wake and TV settings." }), jsxRuntimeExports.jsx("p", { children: "For built-in Bluetooth, choose Connect \u2192 PC Bluetooth in setup. Pair the controller there, then check its wake permission and the radio\u2019s USB wake setting separately." }), jsxRuntimeExports.jsx("p", { children: "With a USB receiver, turn the controller off before each wake test and leave the receiver plugged in. With PC Bluetooth, keep the controller connected until the PC sleeps, then turn it off if needed. On Nintendo Switch Online controllers, tap SYNC once and release it. Holding it starts pairing. Once the PC is asleep, turn the controller back on in the same mode." }), jsxRuntimeExports.jsx("p", { children: "To use a controller without Home, try Start to reconnect. In My controllers, choose Edit \u2192 Controller wake & shortcuts to review launch options. Open Firmware & updates to check a linked device. Only the PC and adapter can wake the system. The shortcuts work while Linux is awake." }), jsxRuntimeExports.jsx("p", { children: "To repeat a TV refresh, open TV & Steam or Settings \u2192 TV refresh shortcut. Preview the PudgyPad community layout for Ctrl+Alt+Shift+R, or set up one button manually to keep your other Guide chords. An active Pro 3 layout already handles Home + X." }), jsxRuntimeExports.jsx("p", { children: "In TV & Steam or Settings, choose Console setup to review or undo startup, pointer and screen lock changes. Manage automatic login in KDE Login Screen. Keep login and locking protection on shared PCs." }), jsxRuntimeExports.jsx("p", { children: "To use Plex in Big Picture, choose Review Plex HTPC in Console setup. Exit Steam before changing the shortcut, artwork or controls. Select the Plex template in Steam to use it." }), jsxRuntimeExports.jsx("p", { children: "In Settings \u2192 Quiver layouts, choose the game and how your NSO Nintendo 64 controller connects. For Bluetooth, pair it with the PC first. Choose Check Quiver. An 8BitDo adapter in XInput mode also needs you to follow the button prompts. Copy the flags into the game\u2019s launch options in Quiver. Remove the copied flags to undo the layout." }), jsxRuntimeExports.jsx(HelpPage, {})] }));
 }
 function PendingRequests({ state, client, refresh, report, }) {
     const [checking, setChecking] = reactExports.useState(false);
@@ -22797,9 +23083,28 @@ function PendingRequests({ state, client, refresh, report, }) {
 function ProfileGrid({ profiles, catalog, open, edit, }) {
     return profiles.profiles.length ? (jsxRuntimeExports.jsx("div", { className: "profile-grid", children: profiles.profiles.map((profile) => (jsxRuntimeExports.jsx(ProfileCard, { profile: profile, model: catalog?.controllers.find((item) => item.id === profile.model_id), onOpen: () => open(profile), onEdit: () => edit(profile) }, profile.id))) })) : (jsxRuntimeExports.jsx(Empty, { title: "Your next game starts here.", children: "Add a controller to give it a name, find its connection, and set up the way you play." }));
 }
-function Home({ status, profiles, catalog, navigate, edit, }) {
+function Home({ devices, refreshDevices, status, profiles, catalog, navigate, edit, }) {
+    const app = useApp();
+    const profile = homePro3(devices, profiles.profiles);
+    const showCouch = profile !== undefined;
+    const hero = reactExports.useRef(null);
+    reactExports.useEffect(() => {
+        const active = document.activeElement;
+        if (showCouch && (active === document.body || active?.matches('[data-page-heading]'))) {
+            hero.current?.querySelector('[data-home-primary]:not(:disabled)')?.focus();
+        }
+    }, [showCouch, profile?.id, devices]);
+    const launch = async (linked) => {
+        if (!app.canChange || !linked.binding)
+            return;
+        const result = await app.run('steam_launch', { target: linked.binding, profile_id: linked.id }, 'Open Steam Big Picture');
+        if (!result) {
+            await refreshDevices();
+            await app.refreshProfiles().catch(app.report);
+        }
+    };
     const listener = serviceState(status, 'listener'), receiver = serviceState(status, 'receiver'), startup = statusPart(status, 'startup');
-    return (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsxs("section", { className: "hero", children: [jsxRuntimeExports.jsxs("div", { className: "hero-copy", children: [jsxRuntimeExports.jsx("p", { className: "eyebrow", children: "GOOD TO BE HOME" }), jsxRuntimeExports.jsxs("h1", { tabIndex: -1, "data-page-heading": true, children: ["Your couch.", jsxRuntimeExports.jsx("br", {}), "Your controller.", jsxRuntimeExports.jsx("br", {}), jsxRuntimeExports.jsx("span", { children: "Your way." })] }), jsxRuntimeExports.jsx("p", { children: "A few simple steps to make your Linux gaming PC feel right at home." }), jsxRuntimeExports.jsxs("button", { className: "button primary large", disabled: !catalog, onClick: () => navigate('setup', null), children: ["Set up a controller ", jsxRuntimeExports.jsx(Icon, { name: "arrow" })] }), jsxRuntimeExports.jsx("span", { className: "hero-note", children: "Your setup stays on this PC." })] }), jsxRuntimeExports.jsxs("div", { className: "hero-art", children: [jsxRuntimeExports.jsx("div", { className: "hero-halo" }), jsxRuntimeExports.jsx("div", { className: "mascot-frame", children: jsxRuntimeExports.jsx("img", { src: "/assets/mascot/dad.png", alt: "Pudgy holding his controller", width: "1774", height: "887" }) }), jsxRuntimeExports.jsxs("div", { className: "hero-caption", children: [jsxRuntimeExports.jsx("span", { className: "sparkle", children: "\u2726" }), " Less tinkering. More gaming."] })] })] }), jsxRuntimeExports.jsxs("div", { className: "health-strip", children: [jsxRuntimeExports.jsxs("div", { children: [jsxRuntimeExports.jsx("span", { className: `status-orb ${receiver.active ? 'good' : ''}` }), jsxRuntimeExports.jsxs("span", { children: [jsxRuntimeExports.jsx("strong", { children: "Controller shortcut" }), jsxRuntimeExports.jsx("small", { children: receiver.active ? 'Running in the background' : 'Ready to set up' })] })] }), jsxRuntimeExports.jsxs("div", { children: [jsxRuntimeExports.jsx("span", { className: `status-orb ${listener.active ? 'good' : ''}` }), jsxRuntimeExports.jsxs("span", { children: [jsxRuntimeExports.jsx("strong", { children: "Resume helper" }), jsxRuntimeExports.jsx("small", { children: listener.active ? 'Listening for wake' : 'Not running' })] })] }), jsxRuntimeExports.jsxs("div", { children: [jsxRuntimeExports.jsx(Icon, { name: "shield" }), jsxRuntimeExports.jsxs("span", { children: [jsxRuntimeExports.jsx("strong", { children: "Saved for next time" }), jsxRuntimeExports.jsx("small", { children: startup.enabled === true ? 'Login recovery enabled' : 'Set up when you’re ready' })] })] })] }), Array.isArray(status?.warnings) && status.warnings.length > 0 && (jsxRuntimeExports.jsxs(Notice, { tone: "warning", title: "Something needs a look.", children: [jsxRuntimeExports.jsx("p", { children: status.warnings.filter((value) => typeof value === 'string').join(' ') }), jsxRuntimeExports.jsxs("button", { className: "text-button", onClick: () => navigate('help'), children: ["Open help & recovery ", jsxRuntimeExports.jsx(Icon, { name: "arrow" })] })] })), jsxRuntimeExports.jsxs("section", { children: [jsxRuntimeExports.jsxs("div", { className: "section-heading", children: [jsxRuntimeExports.jsxs("div", { children: [jsxRuntimeExports.jsx("p", { className: "eyebrow", children: "PICK UP AND PLAY" }), jsxRuntimeExports.jsx("h2", { children: "Your controllers" })] }), jsxRuntimeExports.jsxs("button", { className: "text-button", onClick: () => navigate('controllers'), children: ["See all ", jsxRuntimeExports.jsx(Icon, { name: "chevron" })] })] }), jsxRuntimeExports.jsx(ProfileGrid, { profiles: { ...profiles, profiles: profiles.profiles.slice(0, 4) }, catalog: catalog, open: (profile) => navigate('setup', profile), edit: edit })] }), jsxRuntimeExports.jsx("div", { className: "tool-grid", children: [
+    return (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsxs("section", { className: "hero", children: [jsxRuntimeExports.jsx("div", { className: "hero-copy", ref: hero, children: showCouch ? (jsxRuntimeExports.jsx(CouchSetup, { devices: devices, profile: profile, refreshDevices: refreshDevices, launch: launch, openWizard: () => navigate('setup', profile) })) : (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx("p", { className: "eyebrow", children: "GOOD TO BE HOME" }), jsxRuntimeExports.jsxs("h1", { tabIndex: -1, "data-page-heading": true, children: ["Your couch.", jsxRuntimeExports.jsx("br", {}), "Your controller.", jsxRuntimeExports.jsx("br", {}), jsxRuntimeExports.jsx("span", { children: "Your way." })] }), jsxRuntimeExports.jsx("p", { children: "A few simple steps to make your Linux gaming PC feel right at home." }), jsxRuntimeExports.jsxs("button", { className: "button primary large", disabled: !catalog, onClick: () => navigate('setup', null), children: ["Set up a controller ", jsxRuntimeExports.jsx(Icon, { name: "arrow" })] }), jsxRuntimeExports.jsx("span", { className: "hero-note", children: "Your setup stays on this PC." })] })) }), jsxRuntimeExports.jsxs("div", { className: "hero-art", children: [jsxRuntimeExports.jsx("div", { className: "hero-halo" }), jsxRuntimeExports.jsx("div", { className: "mascot-frame", children: jsxRuntimeExports.jsx("img", { src: "/assets/mascot/dad.png", alt: showCouch ? 'Pudgy' : 'Pudgy holding his controller', width: "1774", height: "887" }) }), jsxRuntimeExports.jsxs("div", { className: "hero-caption", children: [jsxRuntimeExports.jsx("span", { className: "sparkle", children: "\u2726" }), " Less tinkering. More gaming."] })] })] }), jsxRuntimeExports.jsxs("div", { className: "health-strip", children: [jsxRuntimeExports.jsxs("div", { children: [jsxRuntimeExports.jsx("span", { className: `status-orb ${receiver.active ? 'good' : ''}` }), jsxRuntimeExports.jsxs("span", { children: [jsxRuntimeExports.jsx("strong", { children: "Controller shortcut" }), jsxRuntimeExports.jsx("small", { children: receiver.active ? 'Running in the background' : 'Ready to set up' })] })] }), jsxRuntimeExports.jsxs("div", { children: [jsxRuntimeExports.jsx("span", { className: `status-orb ${listener.active ? 'good' : ''}` }), jsxRuntimeExports.jsxs("span", { children: [jsxRuntimeExports.jsx("strong", { children: "Resume helper" }), jsxRuntimeExports.jsx("small", { children: listener.active ? 'Listening for wake' : 'Not running' })] })] }), jsxRuntimeExports.jsxs("div", { children: [jsxRuntimeExports.jsx(Icon, { name: "shield" }), jsxRuntimeExports.jsxs("span", { children: [jsxRuntimeExports.jsx("strong", { children: "Saved for next time" }), jsxRuntimeExports.jsx("small", { children: startup.enabled === true ? 'Login recovery enabled' : 'Set up when you’re ready' })] })] })] }), Array.isArray(status?.warnings) && status.warnings.length > 0 && (jsxRuntimeExports.jsxs(Notice, { tone: "warning", title: "Something needs a look.", children: [jsxRuntimeExports.jsx("p", { children: status.warnings.filter((value) => typeof value === 'string').join(' ') }), jsxRuntimeExports.jsxs("button", { className: "text-button", onClick: () => navigate('help'), children: ["Open help & recovery ", jsxRuntimeExports.jsx(Icon, { name: "arrow" })] })] })), jsxRuntimeExports.jsxs("section", { children: [jsxRuntimeExports.jsxs("div", { className: "section-heading", children: [jsxRuntimeExports.jsxs("div", { children: [jsxRuntimeExports.jsx("p", { className: "eyebrow", children: "PICK UP AND PLAY" }), jsxRuntimeExports.jsx("h2", { children: "Your controllers" })] }), jsxRuntimeExports.jsxs("button", { className: "text-button", onClick: () => navigate('controllers'), children: ["See all ", jsxRuntimeExports.jsx(Icon, { name: "chevron" })] })] }), jsxRuntimeExports.jsx(ProfileGrid, { profiles: { ...profiles, profiles: profiles.profiles.slice(0, 4) }, catalog: catalog, open: (profile) => navigate('setup', profile), edit: edit })] }), jsxRuntimeExports.jsx("div", { className: "tool-grid", children: [
                     {
                         view: 'bluetooth',
                         icon: 'bluetooth',

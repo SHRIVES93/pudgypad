@@ -970,6 +970,36 @@ class BrowserApiTests(unittest.TestCase):
         self.error(self.mutate("shortcut_prepare", confirm=True, target=USB_TARGET), "device_changed")
         prepare.assert_not_called()
 
+    def test_play_with_saved_pro3_keeps_input_evidence_and_rejects_stale_requests(self):
+        self.device.update(id="2dc8:310b", name="8BitDo Pro 3 Receiver", kind="controller")
+        target = dict(USB_TARGET, id=self.device["id"])
+        profile = self.result(self.mutate("profile_save", revision=controller_profiles.snapshot()[1],
+                                          changes={"model_id": "pro-3", "binding": target}))["profile"]
+        self.result(self.mutate("verification_record", target=target, answers={"input": "yes"}))
+        history = verification._path().read_bytes()
+        params = {"target": target, "profile_id": profile["id"]}
+        response = self.result(self.mutate("steam_launch", **params))
+        self.assertIn("Big Picture requested", response["message"])
+        self.assertNotIn("Test", response["message"])
+        self.play.assert_called_once()
+        self.play.reset_mock()
+        self.error(self.mutate("steam_launch", profile_id=profile["id"]), "invalid_request")
+        self.error(self.mutate("steam_controller_settings", **params), "invalid_request")
+        self.error(self.mutate("steam_launch", **dict(params, profile_id=str(uuid4()))), "device_changed")
+        for fields in ({"gamepads": []}, {"id": "2dc8:3109"}, {"port": "1-4"}, {"name": "Another receiver"}):
+            with self.subTest(fields=fields), patch.dict(self.device, fields):
+                self.error(self.mutate("steam_launch", **params), "device_changed")
+        self.session_problem.return_value = "Sign in locally."
+        self.error(self.mutate("steam_launch", **params), "session_unavailable")
+        self.session_problem.return_value = None
+        for changes in ({"connection_type": "adapter"}, {"model_id": "pro-2", "connection_type": "receiver"},
+                        {"binding": None}):
+            self.result(self.mutate("profile_save", revision=controller_profiles.snapshot()[1],
+                                    id=profile["id"], changes=changes))
+            self.error(self.mutate("steam_launch", **params), "device_changed")
+        self.play.assert_not_called()
+        self.assertEqual(verification._path().read_bytes(), history)
+
     def test_trials_invalidate_only_affected_answers_before_side_effect(self):
         self.result(self.mutate("verification_record", target=USB_TARGET, answers=dict.fromkeys(verification.CHECKS, "yes")))
 

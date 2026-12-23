@@ -214,6 +214,30 @@ def _profiles():
     return {"profiles": profiles, "revision": revision}
 
 
+def _direct_pro3(profile):
+    return profile.get("model_id") == "pro-3" and profile.get("connection_type", "auto") in ("auto", "receiver")
+
+
+def _require_pro3_input(binding):
+    try:
+        pro3.receiver(binding["port"], binding["id"])
+    except _ERRORS as exc:
+        raise RequestError("device_changed", str(exc)) from None
+
+
+def _play_with_pro3(parameters):
+    _keys(parameters, ("target", "profile_id"))
+    binding, profile_id = _binding(parameters["target"]), _identifier(parameters["profile_id"])
+    with config.transaction():
+        api._require_graphical()
+        profile = controller_profiles.find_by_binding(controller_profiles.load(), binding)
+        if binding["kind"] != "usb" or not profile or profile["id"] != profile_id or not _direct_pro3(profile):
+            raise RequestError("device_changed", "Your saved Pro 3 connection changed. Choose the controller again.")
+        _require_pro3_input(binding)
+        steam.launch_now()
+    return {"message": "Steam Big Picture requested. Choose a game in Steam."}
+
+
 def _profile_save(parameters):
     _keys(parameters, ("changes", "revision"), ("id", "confirm", "require_active_pro3"))
     changes = parameters["changes"]
@@ -233,13 +257,9 @@ def _profile_save(parameters):
     with config.transaction() if require_active else nullcontext():
         if require_active:
             binding = _binding(changes.get("binding"))
-            if (changes.get("model_id") != "pro-3" or binding["kind"] != "usb"
-                    or changes.get("connection_type", "auto") not in ("auto", "receiver")):
+            if binding["kind"] != "usb" or not _direct_pro3(changes):
                 raise RequestError("invalid_request", "Choose the active Pro 3 receiver to save this setup.")
-            try:
-                pro3.receiver(binding["port"], binding["id"])
-            except _ERRORS as exc:
-                raise RequestError("device_changed", str(exc)) from None
+            _require_pro3_input(binding)
         elif changes.get("binding") is not None:
             _resolve_target(changes["binding"])
         profile, revision = controller_profiles.save(changes, profile_id=parameters.get("id"),
@@ -871,8 +891,7 @@ def _idle_trial(binding, profile_id, *, adapter):
     profile = controller_profiles.find_by_binding(profiles, binding)
     if (not profile or profile["id"] != profile_id
             or (adapter and profile.get("connection_type") not in ("adapter", "adapter2"))
-            or (not adapter and (profile["model_id"] != "pro-3"
-                                 or profile.get("connection_type", "auto") not in ("auto", "receiver")))
+            or (not adapter and not _direct_pro3(profile))
             or controller_profiles.find_by_binding(profiles, idle)):
         raise RequestError("device_changed", "Check the saved receiver connection again before testing sleep.")
     receiver = _usb_device(idle)
@@ -1048,6 +1067,8 @@ def dispatch(request):
         _confirm(parameters)
         api._require_graphical()
         return shortcut.remove() if action == "shortcut_remove" else shortcut.install(_shortcut_key(parameters))
+    if action == "steam_launch" and "profile_id" in parameters:
+        return _play_with_pro3(parameters)
     if action in {"steam_launch", "steam_controller_settings"}:
         _keys(parameters, (), ("target",))
         api._require_graphical()

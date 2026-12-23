@@ -17,7 +17,7 @@ cd pudgypad
 
 On CachyOS, Arch, Debian, Ubuntu and Fedora, the installer checks for missing tools and asks before installing packages. It starts the resume listener and enables it at login. To inspect the plan first, use `./install.sh --check`. See [dependencies](../dependencies.md) for offline installation, optional Steam and other choices.
 
-Open **PudgyPad** from the applications menu. You should see **Set up a controller** in your browser. [Try your first game](../user-guide.md#first-setup).
+Open **PudgyPad** from the applications menu. Home offers a button check for a connected Pro 3 receiver or the full controller setup. [Try your first game](../user-guide.md#first-setup).
 
 If your shell can’t find `pudgypad`, use `~/.local/bin/pudgypad`. For a guided install from a single file, see [Setup AppImage for x86-64 Linux](../appimage.md).
 

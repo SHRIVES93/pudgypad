@@ -114,6 +114,7 @@ export interface FixtureOptions {
   conflict?: boolean;
   remoteUnknown?: boolean;
   secondDevice?: boolean;
+  secondPro3?: boolean;
   shortcutKey?: string;
   shortcutConflict?: boolean;
   steamRequestFails?: boolean;
@@ -180,6 +181,17 @@ export async function mockApp(page: Page, options: FixtureOptions = {}) {
     kind: ['2dc8:3107', '2dc8:3109'].includes(state.receiverId) ? 'receiver' : 'controller',
     drivers: ['xpad'],
     gamepads: ['2dc8:3107', '2dc8:3109'].includes(state.receiverId) ? [] : ['event-test'],
+    ...(options.pro3 && ['2dc8:3109', '2dc8:310b'].includes(state.receiverId) ? {
+      pro3: {
+        state: state.receiverId === pro3Target.id ? 'active' : 'docked',
+        reason: state.receiverId === pro3Target.id
+          ? 'Linux sees one gamepad on this Pro 3 receiver. Try a button.'
+          : 'The receiver is idle. Undock the controller, set it to S/X and press Start.',
+        can_check_layout: state.receiverId === pro3Target.id,
+        can_try_receiver_wake: !state.noWakeSwitch && !state.wake,
+        sleep_active_target: { ...pro3Target, port: state.viaHub ? '1-11.4' : receiver.port },
+      },
+    } : {}),
     parents: [
       ...(state.viaHub ? [{ kind: 'hub', port: '1-11', wakeup: 'enabled' }] : []),
       { kind: 'root', port: 'usb1', wakeup: state.hubWake },
@@ -429,13 +441,17 @@ export async function mockApp(page: Page, options: FixtureOptions = {}) {
                 wakeup: state.radioWake ? 'enabled' : 'disabled',
                 wake_policy: { manageable: true, persistent: state.radioWake },
               }] : []),
-              ...(options.secondDevice
+              ...(options.secondDevice || options.secondPro3
                 ? [
                     {
                       ...usb(),
-                      name: 'Second 8BitDo Receiver',
+                      name: options.secondPro3 ? '8BitDo Pro 3 Receiver' : 'Second 8BitDo Receiver',
                       port: '1-3',
-                      target: { ...target, port: '1-3' },
+                      id: options.secondPro3 ? pro3Target.id : target.id,
+                      target: { ...(options.secondPro3 ? pro3Target : target), port: '1-3' },
+                      pro3: options.secondPro3
+                        ? { ...usb().pro3, sleep_active_target: { ...pro3Target, port: '1-3' } }
+                        : undefined,
                     },
                   ]
                 : []),

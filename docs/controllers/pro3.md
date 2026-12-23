@@ -1,6 +1,6 @@
 # 8BitDo Pro 3 over 2.4 GHz
 
-Use the [8BitDo Pro 3 Bluetooth Gamepad](https://www.8bitdo.com/pro3/) with its own **2.4 GHz USB receiver**. Bluetooth is part of the model name. Choose the Pro 3 card and select your **Colorway**. The photo shows the orange version.
+Use the [8BitDo Pro 3 Bluetooth Gamepad](https://www.8bitdo.com/pro3/) with its own **2.4 GHz USB receiver**. Bluetooth is part of the model name. For a controller-only route into Steam, use [the button check on Home](../user-guide.md#first-setup). The full setup below also offers colorways, layouts and wake settings. The photo shows the orange version.
 
 ![Orange Pro 3 on its dock, as shown in the controller picker](../../assets/controllers/pro-3.png)
 
@@ -9,7 +9,7 @@ For the [tested CachyOS setup](../hardware-notes.md#pro-3-direct-usb-test), plug
 ## Connect and choose the layout
 
 1. Plug in the receiver and lift the controller off its dock. On the [back of the Pro 3](https://shop.8bitdo.com/cdn/shop/files/3_c6887bb9-9ab9-4cbd-91da-2dc79ff58b73.jpg?v=1760433854&width=1946), slide the switch below the three gold contacts all the way right to **S/X**. Leave it there for either layout. Press **Start** and wait for a steady light. The [8BitDo manual](https://download.8bitdo.com/Manual/Controller/Pro3/8BItDo-Pro-3-Bluetooth-Gamepad-for-EN.pdf) shows the controls and adapter compartment.
-2. In the app, select **Pro 3 Bluetooth Gamepad**, name it and choose **Save & connect**. At **Connect**, choose **Look again**. Select the **8BitDo Pro 3 Receiver** that shows controller input. If two look alike, unplug just that receiver, scan, reconnect and scan again.
+2. If you already linked the receiver from Home, open its card. For a new profile, choose **Set up a controller**, select **Pro 3 Bluetooth Gamepad**, name it and choose **Save & connect**. At **Connect**, choose **Look again**. Select the **8BitDo Pro 3 Receiver** that shows controller input. If two look alike, unplug just that receiver, scan, reconnect and scan again.
 3. If prompted, choose **Review input tools**, check the [Python evdev package](../dependencies.md) and choose **Install tools**. Approve the request on your local desktop. Look for the two layout choices or [check the message beside the receiver](#if-the-layout-is-unavailable).
 4. Close any game. Choose **Nintendo Switch Pro** or **XInput**, review the USB port, layout and sleep shortcut, then choose **Apply layout**. This starts the helper immediately and enables it at desktop login. Check for **Active**. You can also skip this choice and keep the original input.
 5. Choose **Use this connection**. Review [USB wake](../wake.md) separately, including any listed external hub. Continue to **TV & Steam**. With a Pro 3 layout active you can skip the optional Steam shortcut. The helper handles the chords directly and keeps the existing controller's watcher.

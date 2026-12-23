@@ -525,6 +525,15 @@ kbd {
   top: -100%;
   object-fit: fill;
 }
+/* Pudgy inspects the connection, then uses the ready pose from the same sprite sheet. */
+.hero:has([data-couch-state='waiting']) .mascot-frame img {
+  left: -200%;
+  top: 0;
+}
+.hero:has([data-couch-state='pressed']) .mascot-frame,
+.hero:has([data-couch-state='ready']) .mascot-frame {
+  box-shadow: 0 0 0 2px var(--mint);
+}
 .hero-caption {
   position: absolute;
   bottom: 1.2rem;
