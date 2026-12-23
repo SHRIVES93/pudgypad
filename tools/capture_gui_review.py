@@ -413,7 +413,7 @@ def capture(output):
                 app.quick.go(2, check=False)
                 plan = quicksetup.Plan(port="1-11.2", identity="2dc8:2031", expected_id="2dc8:2031",
                                 choices=(("1-11.2", "2dc8:2031"),
-                                ("1-12", "2dc8:2031")), actions=["Fixture: configure the optional TV trigger."],
+                                ("1-12", "2dc8:2031")), steps=[quicksetup.Action("enable_watcher", ("xbox",))],
                                 checks=["Simulated report. No desktop settings are changed."])
                 with patch.object(quicksetup, "check", return_value=plan):
                     app.quick.check_tv()

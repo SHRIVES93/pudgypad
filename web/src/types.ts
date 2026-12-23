@@ -64,6 +64,13 @@ export interface Device {
   wake_allowed?: boolean | null;
   wake_target?: Extract<Target, { kind: 'usb' }> | null;
   gamepad?: boolean;
+  pro3?: {
+    state: 'active' | 'docked' | 'needs_input';
+    reason: string;
+    can_check_layout: boolean;
+    can_try_receiver_wake: boolean;
+    sleep_active_target: Extract<Target, { kind: 'usb' }> | null;
+  };
   wakeup?: string;
   wake_policy?: Data;
   [key: string]: unknown;

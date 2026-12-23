@@ -23,7 +23,8 @@ import {
   statusPart,
   type Confirmation,
 } from './components.js';
-import { AppContext, type View } from './context.js';
+import { CouchSetup, homePro3 } from './CouchSetup.js';
+import { AppContext, useApp, type View } from './context.js';
 import { installNavigation } from './navigation.js';
 import { FirmwarePanel, WakeOptions, Wizard } from './Wizard.js';
 import { BluetoothPage, HelpPage, HistoryPage, SettingsPage } from './pages.js';
@@ -33,6 +34,7 @@ import {
   text,
   type Catalog,
   type Data,
+  type Devices,
   type Profile,
   type Profiles,
   type Target,
@@ -97,6 +99,34 @@ export function App({ client, session }: { client: BrowserClient; session: Promi
     [zoom, setZoom] = useState(initialZoom),
     [helpOpen, setHelpOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [devices, setDevices] = useState<Devices | null>(null);
+  const devicesRead = useRef(0);
+  const refreshDevices = useCallback(async () => {
+    const generation = ++devicesRead.current;
+    try {
+      const result = await client.read<Devices>('devices');
+      if (generation === devicesRead.current) setDevices(result);
+    } catch {
+      // Manual setup remains available if discovery is unavailable.
+      if (generation === devicesRead.current) setDevices(null);
+    }
+  }, [client]);
+  useEffect(() => {
+    if (view !== 'home' || starting || connection.connection !== 'ready') return;
+    void refreshDevices();
+    const recheck = () => {
+      if (!document.hidden) void refreshDevices();
+    };
+    window.addEventListener('gamepadconnected', recheck);
+    window.addEventListener('gamepaddisconnected', recheck);
+    document.addEventListener('visibilitychange', recheck);
+    return () => {
+      devicesRead.current++;
+      window.removeEventListener('gamepadconnected', recheck);
+      window.removeEventListener('gamepaddisconnected', recheck);
+      document.removeEventListener('visibilitychange', recheck);
+    };
+  }, [view, starting, connection.connection, refreshDevices]);
   const back = useRef<() => void>(() => {});
   const pageHasLoaded = useRef(false);
   const report = useCallback((error: unknown) => {
@@ -361,6 +391,7 @@ export function App({ client, session }: { client: BrowserClient; session: Promi
                 disabled={refreshing || starting}
                 onClick={() => {
                   void refresh();
+                  if (view === 'home') void refreshDevices();
                 }}
               >
                 <Icon name="refresh" className={refreshing ? 'spin' : ''} />
@@ -456,6 +487,8 @@ export function App({ client, session }: { client: BrowserClient; session: Promi
               </>
             ) : (
               <Home
+                devices={devices}
+                refreshDevices={refreshDevices}
                 status={status}
                 profiles={profiles}
                 catalog={catalog}
@@ -469,7 +502,7 @@ export function App({ client, session }: { client: BrowserClient; session: Promi
               <kbd>Tab</kbd> or arrow keys to move <span className="footer-dot">·</span>{' '}
               <kbd>Enter</kbd> to choose
             </span>
-            <span>Controller: D-pad · A select · B back</span>
+            <span>D-pad to move · A to choose or apply · B to cancel or go back</span>
           </footer>
         </div>
       </div>
@@ -524,6 +557,11 @@ function HelpDialog({ close }: { close: () => void }) {
           Close help <Icon name="close" />
         </button>
       </div>
+      <p>
+        With the Pro 3’s 2.4 GHz receiver, Home lets you try a face button and open Big Picture.
+        Next time, connect the same controller and press A on Open Big Picture.
+        Use My controllers for layouts, wake and TV settings.
+      </p>
       <p>
         For built-in Bluetooth, choose Connect → PC Bluetooth in setup. Pair the controller
         there, then check its wake permission and the radio’s USB wake setting separately.
@@ -689,49 +727,87 @@ function ProfileGrid({
   );
 }
 function Home({
+  devices,
+  refreshDevices,
   status,
   profiles,
   catalog,
   navigate,
   edit,
 }: {
+  devices: Devices | null;
+  refreshDevices: () => Promise<void>;
   status: Data | null;
   profiles: Profiles;
   catalog: Catalog | null;
   navigate: (view: View, profile?: Profile | null) => void;
   edit: (profile: Profile) => void;
 }) {
+  const app = useApp();
+  const profile = homePro3(devices, profiles.profiles);
+  const showCouch = profile !== undefined;
+  const hero = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const active = document.activeElement;
+    if (showCouch && (active === document.body || active?.matches('[data-page-heading]'))) {
+      hero.current?.querySelector<HTMLElement>('[data-home-primary]:not(:disabled)')?.focus();
+    }
+  }, [showCouch, profile?.id, devices]);
+  const launch = async (linked: Profile) => {
+    if (!app.canChange || !linked.binding) return;
+    const result = await app.run(
+      'steam_launch',
+      { target: linked.binding, profile_id: linked.id },
+      'Open Steam Big Picture',
+    );
+    if (!result) {
+      await refreshDevices();
+      await app.refreshProfiles().catch(app.report);
+    }
+  };
   const listener = serviceState(status, 'listener'),
     receiver = serviceState(status, 'receiver'),
     startup = statusPart(status, 'startup');
   return (
     <>
       <section className="hero">
-        <div className="hero-copy">
-          <p className="eyebrow">GOOD TO BE HOME</p>
-          <h1 tabIndex={-1} data-page-heading>
-            Your couch.
-            <br />
-            Your controller.
-            <br />
-            <span>Your way.</span>
-          </h1>
-          <p>A few simple steps to make your Linux gaming PC feel right at home.</p>
-          <button
-            className="button primary large"
-            disabled={!catalog}
-            onClick={() => navigate('setup', null)}
-          >
-            Set up a controller <Icon name="arrow" />
-          </button>
-          <span className="hero-note">Your setup stays on this PC.</span>
+        <div className="hero-copy" ref={hero}>
+          {showCouch ? (
+            <CouchSetup
+              devices={devices}
+              profile={profile}
+              refreshDevices={refreshDevices}
+              launch={launch}
+              openWizard={() => navigate('setup', profile)}
+            />
+          ) : (
+            <>
+              <p className="eyebrow">GOOD TO BE HOME</p>
+              <h1 tabIndex={-1} data-page-heading>
+                Your couch.
+                <br />
+                Your controller.
+                <br />
+                <span>Your way.</span>
+              </h1>
+              <p>A few simple steps to make your Linux gaming PC feel right at home.</p>
+              <button
+                className="button primary large"
+                disabled={!catalog}
+                onClick={() => navigate('setup', null)}
+              >
+                Set up a controller <Icon name="arrow" />
+              </button>
+              <span className="hero-note">Your setup stays on this PC.</span>
+            </>
+          )}
         </div>
         <div className="hero-art">
           <div className="hero-halo" />
           <div className="mascot-frame">
             <img
               src="/assets/mascot/dad.png"
-              alt="Pudgy holding his controller"
+              alt={showCouch ? 'Pudgy' : 'Pudgy holding his controller'}
               width="1774"
               height="887"
             />

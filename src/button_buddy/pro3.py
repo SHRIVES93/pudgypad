@@ -12,10 +12,45 @@ import time
 from . import APP_NAME, ROOT, config, display, pro3_input, reconnect, session, steam, systemd, usb
 
 
-IDS = ("2dc8:310b", "2dc8:3109")
+ACTIVE_ID = "2dc8:310b"
+IDLE_ID = "2dc8:3109"
+IDS = (ACTIVE_ID, IDLE_ID)
 LAYOUTS = {"switch": "Nintendo Switch Pro", "xinput": "XInput"}
 ERRORS = (ValueError, OSError, RuntimeError, subprocess.SubprocessError)
 TOOL = ROOT / "bin/8bitdo-linux"
+
+
+def capability(device):
+    """Describe this USB snapshot. Never probe input, bind a profile or change wake here."""
+    identity = device["id"]
+    if (identity not in IDS or device["kind"] not in ("controller", "receiver")
+            or device["name"].casefold() != "8bitdo pro 3 receiver"):
+        return None
+    inputs = device["gamepads"]
+    if len(inputs) == 1:
+        state = "active"
+        reason = "Linux sees one gamepad on this Pro 3 receiver. Try a button."
+    elif not inputs and device["xpad_candidate"]:
+        state = "needs_input"
+        reason = "An Xbox interface needs xpad. Review the driver in TV & Steam, then check again."
+    elif not inputs and device["kind"] == "receiver" and identity == IDLE_ID:
+        state = "docked"
+        reason = "The receiver is idle. Undock the controller, set it to S/X and press Start."
+    elif not inputs:
+        state = "needs_input"
+        reason = "Undock the controller, set it to S/X and press Start. Wait for a steady light, then check again."
+    else:
+        state = "needs_input"
+        reason = "Linux sees more than one gamepad on this receiver. Connect one gamepad, then check again."
+    sleep_target = None
+    if state == "docked" or (state == "active" and identity == ACTIVE_ID):
+        # The idle PID is only a sleep-test candidate for an existing active binding.
+        sleep_target = {"kind": "usb", "port": device["port"], "id": ACTIVE_ID}
+    policy = device.get("wake_policy", {})
+    return {"state": state, "reason": reason, "can_check_layout": state == "active",
+            "can_try_receiver_wake": device.get("wakeup") == "disabled" and policy.get("manageable") is True
+                                     and policy.get("managed") is False,
+            "sleep_active_target": sleep_target}
 
 
 def receiver(port, identity):
@@ -24,14 +59,11 @@ def receiver(port, identity):
     if identity not in IDS:
         raise ValueError("Select the Pro 3 2.4 GHz receiver. Bluetooth, cables and generic Switch devices are unsupported.")
     pad = usb.selected(port)
-    if (pad["id"] != identity or pad["port"] != port or
-            pad["name"].casefold() != "8bitdo pro 3 receiver"):
+    status = capability(pad)
+    if pad["id"] != identity or pad["port"] != port or status is None:
         raise ValueError("The USB port, ID or Pro 3 receiver name changed. Look again and choose the active receiver.")
-    if len(pad["gamepads"]) != 1:
-        if pad["xpad_candidate"] and not pad["gamepads"]:
-            raise ValueError("An Xbox interface needs xpad. Review the driver in TV & Steam, then return to Connect.")
-        raise ValueError("Need one active gamepad. Undock, set S/X, press Start and wait for a solid light. "
-                         "Choose Look again and select the active receiver.")
+    if not status["can_check_layout"]:
+        raise ValueError(status["reason"])
     return pad["gamepads"][0]
 
 

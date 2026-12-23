@@ -8,7 +8,13 @@ Open **PudgyPad** from the applications menu or run `pudgypad gui`. The app open
 
 **Use the TV or monitor you’ll play on for setup and testing.** Over [Remote Desktop (RDP) or SSH](troubleshooting/README.md#using-the-browser-app-through-remote-desktop), PudgyPad may find the receiver but get a permission error when it tries to read the controller.
 
-[Install PudgyPad](getting-started/install.md), open it and choose **Set up a controller** on Home. To add another, choose **My controllers → Add a controller**.
+[Install PudgyPad](getting-started/install.md) and open it on your gaming PC.
+
+**To get straight to Steam with a Pro 3**, plug in its own 2.4 GHz receiver, lift the controller from its dock, select S/X and press Start if needed. With the browser tab active, use **A** to choose **Try a button**. Release all buttons, then tap and release **A**, **X** or **Y**. **B** cancels the check. If the browser supplies a generic controller name, choose **Use this Pro 3** to confirm which pad you used. Pudgy saves the connection and focuses **Open Big Picture**. Press **A** to launch Steam. The next time you open PudgyPad with the same receiver and pad connected, **Open Big Picture** is already selected.
+
+This path saves a controller label and connection. You can review wake, TV and layouts later from the controller card. If two receivers look alike, choose the controller and port in the full wizard. Steam needs to be available in your local desktop session.
+
+**For the full setup**, choose **Set up a controller** on Home. To add another, choose **My controllers → Add a controller**.
 
 1. **Your controller** — Search by model, color or edition. Choose **Verified** for models with a [tested setup](pudgy-approved.md#results-so-far), **Unverified** for the others or **All** to clear the filter. Select your model, then its **Colorway**. For example, choose **Ultimate 3-mode Controller for Xbox → Rare 40th Anniversary Edition**. Leave the colorway unspecified if you’re unsure. Choose a name, label color and optional preferred player, then **Save & connect**. If the model is missing, choose **All → Another controller / I’m not sure**.
 2. **Connect** — For built-in Bluetooth, choose [PC Bluetooth](#bluetooth-and-missing-tools) under **Connection method**. For USB, plug in your receiver or data cable and turn on the controller in the [right mode](usb.md). Select **Look again** and pick the matching card. If you have a Pro 3 receiver, you can [choose a layout and review Home shortcuts](controllers/pro3.md) here. Choose **Use this connection**.
@@ -182,7 +188,7 @@ Press **F1** for offline **Help & recovery**. Opening help keeps your draft and 
 | Review observations and export a selected report | **Test history** |
 | Check prerequisites, motherboard guidance, or an interrupted action | **Help & recovery** |
 
-Use **Tab**, **Shift+Tab** or the arrow keys to move and **Enter** to select. On a standard gamepad, use the D-pad or left stick to move, **A** to select and **B** to go back. If the controller doesn’t respond, press a button with the browser tab active. Use a keyboard for text entry. **Esc** closes a confirmation dialog.
+Use **Tab**, **Shift+Tab** or the arrow keys to move and **Enter** to select. On a standard gamepad, use the D-pad or left stick to move, **A** to select and **B** to go back. On a dropdown, press **A** to edit, move to an option with the D-pad, then press **A** to apply or **B** to cancel. You can then move to the next control. If the controller doesn’t respond, press a button with the browser tab active. Use a keyboard for text entry. **Esc** closes a confirmation dialog.
 
 PudgyPad opens at **200%** unless your browser has a saved size for this local address. Choose 100%, 125%, 150% or 200% from the **Size** menu at the top. Hold **Ctrl+Shift** and press **+** or **−** to resize the app, or **0** to reset it to 200%. Browser zoom works independently.
 

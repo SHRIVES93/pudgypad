@@ -2,6 +2,7 @@
 from argparse import Namespace
 from contextlib import ExitStack
 from pathlib import Path
+import json
 import os
 import subprocess
 import tempfile
@@ -24,7 +25,7 @@ class Pro3Tests(unittest.TestCase):
         self.mock(config, "CONFIG", root / "config")
         self.mock(reconnect, "DIRECTORY", root / "units")
         self.target = pro3.path(PORT)
-        self.device = {**TARGET, "name": "8BitDo Pro 3 Receiver", "gamepads": ["/dev/input/event8"],
+        self.device = {**TARGET, "kind": "controller", "name": "8BitDo Pro 3 Receiver", "gamepads": ["/dev/input/event8"],
                        "xpad_candidate": False}
         self.select = self.mock(usb, "selected", return_value=self.device)
         self.deps = self.mock(dependencies, "check", return_value={"ready": True})
@@ -92,6 +93,25 @@ class Pro3Tests(unittest.TestCase):
         self.assertEqual(list(self.check()["choices"]), ["off"])
         self.assertEqual(self.apply("off")["current"], "off")
         self.assertFalse(self.target.exists() or self.enabled or self.active)
+
+    def test_layout_review_explains_the_configured_home_x_gesture(self):
+        plan = self.check()
+        self.assertIn("Home + X refreshes all screens for two seconds", plan["choices"]["switch"]["summary"])
+        route = {"address": "2.3.0.0", "port": "1-8", "connector": "card0-HDMI-A-1"}
+        settings = config.CONFIG.with_name("cec.json")
+        settings.write_text(json.dumps(route))
+        with self.assertRaisesRegex(api.RequestError, "changed"):
+            self.apply("switch", plan)
+        cec_plan = self.check()
+        summary = cec_plan["choices"]["switch"]["summary"]
+        self.assertIn("Home + X asks the TV to switch to the PC input at 2.3.0.0", summary)
+        self.assertIn("first solo Home tap refreshes all screens for two seconds", summary)
+        settings.write_text(json.dumps({**route, "address": "1.0.0.0"}))
+        with self.assertRaisesRegex(api.RequestError, "changed"):
+            self.apply("switch", cec_plan)
+        settings.write_text("invalid")
+        self.assertIn("until the saved HDMI Slap settings are repaired", self.check()["choices"]["switch"]["summary"])
+        self.manager.assert_not_called()
 
     def test_previous_preview_layout_is_removable_but_custom_units_are_not(self):
         self.apply("switch")
