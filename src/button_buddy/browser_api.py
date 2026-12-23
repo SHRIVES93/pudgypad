@@ -17,7 +17,7 @@ import sys
 import time
 from uuid import UUID
 
-from . import (VERSION, api, bluetooth, config, console_setup, controller_catalog, controller_profiles, decky,
+from . import (VERSION, api, bluetooth, cec, config, console_setup, controller_catalog, controller_profiles, decky,
                dependencies, display, doctor, firmware, operations, plex, power_on, pro3, pro3_test, quicksetup, quiver,
                reconnect, session, shortcut, startup, steam, usb, verification, wake, wake_research)
 
@@ -176,7 +176,11 @@ def _devices(all_devices=False):
     try:
         for device in usb.discover(all_devices=all_devices):
             binding = {"kind": "usb", "port": device["port"], "id": device["id"]}
-            result["usb"].append(dict(device, target=binding, wake_policy=wake.status(device)))
+            row = dict(device, target=binding, wake_policy=wake.status(device))
+            pro3_status = pro3.capability(row)
+            if pro3_status is not None:
+                row["pro3"] = pro3_status
+            result["usb"].append(row)
     except _ERRORS as exc:
         result["problems"].append("USB devices could not be read: " + str(exc))
     try:
@@ -211,7 +215,7 @@ def _profiles():
 
 
 def _profile_save(parameters):
-    _keys(parameters, ("changes", "revision"), ("id", "confirm"))
+    _keys(parameters, ("changes", "revision"), ("id", "confirm", "require_active_pro3"))
     changes = parameters["changes"]
     if not isinstance(changes, dict) or not changes or set(changes) - controller_profiles.EDITABLE:
         raise RequestError("invalid_request", "Choose supported controller label fields.")
@@ -225,10 +229,21 @@ def _profile_save(parameters):
         _boolean(parameters, "confirm")
     if controller_profiles.automation_enabled(changes):
         _confirm(parameters)
-    if changes.get("binding") is not None:
-        _resolve_target(changes["binding"])
-    profile, revision = controller_profiles.save(changes, profile_id=parameters.get("id"),
-                                                expected_revision=parameters["revision"])
+    require_active = "require_active_pro3" in parameters and _boolean(parameters, "require_active_pro3")
+    with config.transaction() if require_active else nullcontext():
+        if require_active:
+            binding = _binding(changes.get("binding"))
+            if (changes.get("model_id") != "pro-3" or binding["kind"] != "usb"
+                    or changes.get("connection_type", "auto") not in ("auto", "receiver")):
+                raise RequestError("invalid_request", "Choose the active Pro 3 receiver to save this setup.")
+            try:
+                pro3.receiver(binding["port"], binding["id"])
+            except _ERRORS as exc:
+                raise RequestError("device_changed", str(exc)) from None
+        elif changes.get("binding") is not None:
+            _resolve_target(changes["binding"])
+        profile, revision = controller_profiles.save(changes, profile_id=parameters.get("id"),
+                                                    expected_revision=parameters["revision"])
     message = ("Controller preferences saved." if controller_profiles.OPTIONS.intersection(changes)
                else "Controller label saved.")
     return {"profile": profile, "revision": revision, "message": message}
@@ -268,16 +283,24 @@ def _pro3_check(binding):
         return state, result, None
     if state["active"] and not result["running"]:
         result["problem"] = state["status"] or "Waiting for the selected gamepad."
+    try:
+        route = cec.saved_target()
+    except (OSError, ValueError):
+        route = "unavailable"
+        gesture = "cannot control the TV until the saved HDMI Slap settings are repaired"
+    else:
+        gesture = (f"asks the TV to switch to the PC input at {route['address']} using HDMI Slap" if route
+                   else "refreshes all screens for two seconds")
     for layout, name in pro3.LAYOUTS.items():
         buttons = "B on the bottom, X on top" if layout == "switch" else "B on the right, X on the left"
         result["choices"][layout] = {
-            "review": _fingerprint("pro3_" + layout, [binding, state, node, result["source"]]),
+            "review": _fingerprint("pro3_" + layout, [binding, state, node, result["source"], route]),
             "summary": f"{receiver}\n{name} layout · {buttons}.\n"
                        "At login and reconnect, route this gamepad through an Xbox-compatible virtual pad. "
                        "Steam may still see the original via raw HID. Rumble, gyro and extra buttons are not forwarded.\n"
-                       "Home + B suspends the PC immediately. Home + X refreshes all screens for two seconds "
-                       "and requests Big Picture according to your Steam settings. The first solo Home tap also "
-                       "refreshes the screens. HDMI audio may pause. USB wake is separate."}
+                       f"Home + B suspends the PC immediately. Home + X {gesture}. "
+                       "It also requests Big Picture according to your Steam settings. The first solo Home tap "
+                       "refreshes all screens for two seconds. HDMI audio may pause. USB wake is separate."}
     if result["running"]:
         probe = pro3_test.Probe(state["pid"], node, port, identity, state["current"])
         test = probe.query()
@@ -427,10 +450,8 @@ def _wake_plan(parameters):
         raise RequestError("invalid_request", "A receiver test can only enable temporary wake on one receiver.")
     device = None if undo else _usb_device(binding)
     if receiver_only:
-        policy = device["wake_policy"]
-        if (binding["id"] not in pro3.IDS or device["name"].casefold() != "8bitdo pro 3 receiver"
-                or device["kind"] not in ("controller", "receiver")
-                or device["wakeup"] != "disabled" or not policy["manageable"] or policy["managed"]):
+        status = pro3.capability(device)
+        if status is None or not status["can_try_receiver_wake"]:
             raise RequestError("device_changed", "Check the Pro 3 receiver again. A test needs an unused, disabled wake switch.")
     args = Namespace(port=binding["port"], identity=binding["id"], undo=undo,
                      state=None if undo else state, persist=persistent, parents=parents, graphical=True, apply=True)
@@ -840,9 +861,9 @@ def _invalidate_trial(parameters, checks):
 def _idle_trial(binding, profile_id, *, adapter):
     """Recheck the reviewed idle receiver without ever rebinding to it."""
     if adapter:
-        active_id, idle_id, idle_name = "2dc8:3106", "2dc8:3107", "idle"
+        active_id, idle_id = "2dc8:3106", "2dc8:3107"
     else:
-        active_id, idle_id, idle_name = "2dc8:310b", "2dc8:3109", "8bitdo pro 3 receiver"
+        active_id, idle_id = pro3.ACTIVE_ID, pro3.IDLE_ID
     if binding["kind"] != "usb" or binding["id"] != active_id:
         raise RequestError("invalid_request", "Choose the saved active receiver for this sleep test.")
     idle = dict(binding, id=idle_id)
@@ -855,8 +876,13 @@ def _idle_trial(binding, profile_id, *, adapter):
             or controller_profiles.find_by_binding(profiles, idle)):
         raise RequestError("device_changed", "Check the saved receiver connection again before testing sleep.")
     receiver = _usb_device(idle)
-    if (receiver["port"] != binding["port"] or receiver["kind"] != "receiver"
-            or receiver["name"].casefold() != idle_name or receiver["gamepads"] != []):
+    if adapter:
+        matched = (receiver["port"] == binding["port"] and receiver["kind"] == "receiver"
+                   and receiver["name"].casefold() == "idle" and receiver["gamepads"] == [])
+    else:
+        status = pro3.capability(receiver)
+        matched = bool(status and status["state"] == "docked" and status["sleep_active_target"] == binding)
+    if not matched:
         raise RequestError("device_changed", "Check the idle receiver and review the sleep test again.")
     # Only invalidate the saved controller's observations. An idle receiver
     # has a different verification.identity and cannot prove any test passed.

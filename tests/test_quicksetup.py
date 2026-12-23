@@ -158,7 +158,7 @@ class SetupTests(unittest.TestCase):
         previous = reconnect.unit_text(self.pad["id"], "xbox", "1-11.3")
         self.target.write_text(previous)
         self.states[reconnect.UNIT].update(LoadState="loaded", UnitFileState="enabled", ActiveState="active")
-        self.pad.update(id="2dc8:310b", name="8BitDo Pro 3 Receiver")
+        self.pad.update(id="2dc8:310b", name="8BitDo Pro 3 Receiver", kind="controller")
         layout = setup.pro3.unit_text(self.pad["port"], self.pad["id"], "xinput")
         setup.pro3.path(self.pad["port"]).write_text(layout)
         live = {"current": "xinput", "active": True, "enabled": True, "status": "Mapping xinput"}

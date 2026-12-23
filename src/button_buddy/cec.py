@@ -79,7 +79,8 @@ def _file():
     return config.CONFIG.with_name("cec.json")
 
 
-def _saved():
+def saved_target():
+    """Read the route for manual refresh gestures without accessing CEC hardware."""
     try:
         raw = _file().read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -121,7 +122,7 @@ def _check(data, port, routes):
 
 
 def _status():
-    data = _saved()
+    data = saved_target()
     print("HDMI Slap is optional and requires a separate Pulse-Eight USB-CEC adapter.")
     print(f"Manual shortcut requests PC input {data['address']}." if data else
           "HDMI Slap is off. The manual shortcut uses the standard screen refresh.")
@@ -166,7 +167,7 @@ def _send(data, *, manual=False):
 def manual_refresh():
     """Dispatch only explicit controller/Plasma gestures. Never retry or blank on CEC failure."""
     try:
-        data = _saved()
+        data = saved_target()
         if data:
             _send(data, manual=True)
             return 0

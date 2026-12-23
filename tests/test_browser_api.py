@@ -359,6 +359,56 @@ class BrowserApiTests(unittest.TestCase):
         self.assertTrue(result["blockers"])
         check.assert_not_called()
 
+    def test_devices_describe_pro3_readiness_on_each_exact_port(self):
+        other = deepcopy(self.device)
+        active = dict(self.device, id="2dc8:310b", kind="controller", name="8BitDo Pro 3 Receiver")
+        docked = dict(active, id="2dc8:3109", port="1-5", kind="receiver", gamepads=[])
+        needs_driver = dict(docked, port="1-6", xpad_candidate=True)
+        multiple = dict(active, port="1-7", gamepads=["event8", "event9"])
+        same_id = dict(active, port="1-8", name="Other gamepad")
+        bt_radio = dict(active, port="1-9", kind="bluetooth")
+        older_active = dict(active, port="1-10", id="2dc8:3109")
+        no_input = dict(active, port="1-11", kind="receiver", gamepads=[])
+        self.usb_discover.side_effect = None
+        self.usb_discover.return_value = [other, active, docked, needs_driver, multiple,
+                                          same_id, bt_radio, older_active, no_input]
+        rows = self.result(self.read("devices"))["usb"]
+        for index in (0, 5, 6):
+            self.assertNotIn("pro3", rows[index])
+        self.assertEqual(rows[1]["pro3"]["sleep_active_target"], rows[1]["target"])
+        self.assertEqual(rows[2]["pro3"]["sleep_active_target"], {**rows[1]["target"], "port": "1-5"})
+        for index, state in ((1, "active"), (2, "docked"), (3, "needs_input"), (4, "needs_input"),
+                             (7, "active"), (8, "needs_input")):
+            self.assertEqual(rows[index]["pro3"]["state"], state)
+            self.assertEqual(rows[index]["pro3"]["can_check_layout"], state == "active")
+            self.assertTrue(rows[index]["pro3"]["reason"])
+        for index in (3, 4, 7, 8):
+            self.assertIsNone(rows[index]["pro3"]["sleep_active_target"])
+        self.assertTrue(rows[2]["pro3"]["can_try_receiver_wake"])
+        self.policy["managed"] = True
+        self.assertFalse(self.result(self.read("devices"))["usb"][2]["pro3"]["can_try_receiver_wake"])
+        self.usb_selected.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_quick_profile_save_rechecks_active_pro3_input_on_the_selected_port(self):
+        self.device.update(id="2dc8:310b", name="8BitDo Pro 3 Receiver", kind="controller")
+        target = dict(USB_TARGET, id=self.device["id"])
+        revision = controller_profiles.snapshot()[1]
+        changes = {"model_id": "pro-3", "binding": target, "connection_type": "receiver"}
+        params = {"require_active_pro3": True, "revision": revision, "changes": changes}
+        for fields in ({"gamepads": []}, {"gamepads": ["one", "two"]}, {"id": "2dc8:3109"}, {"port": "1-4"},
+                       {"name": "Other controller"}, {"kind": "hub"}):
+            with self.subTest(fields=fields), patch.dict(self.device, fields):
+                self.error(self.mutate("profile_save", **params), "device_changed")
+        for altered in ({"binding": BT_TARGET}, {"binding": None}, {"model_id": "pro-2"},
+                        {"connection_type": "adapter"}):
+            self.error(self.mutate("profile_save", **dict(params, changes={**changes, **altered})), "invalid_request")
+        self.assertEqual(controller_profiles.snapshot(), ([], revision))
+        saved = self.result(self.mutate("profile_save", **params))["profile"]
+        self.assertEqual(saved["binding"], target)
+        self.assertFalse(controller_profiles.automation_enabled(saved))
+        self.run.assert_not_called()
+
     def test_pro3_receiver_trial_is_temporary_and_never_replaces_a_policy(self):
         self.device.update(name="8BitDo Pro 3 Receiver", id="2dc8:3109", gamepads=[])
         target = {**USB_TARGET, "id": self.device["id"]}

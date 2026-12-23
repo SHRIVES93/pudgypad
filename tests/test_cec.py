@@ -74,7 +74,7 @@ class CecTests(unittest.TestCase):
         self.assertEqual(self.command("setup", "", "y", "yes", "Y"), 0)
         self.wait.assert_called_once_with(8)
         self.upgrade.assert_called_once_with()
-        self.assertEqual(cec._saved(), SAVED)
+        self.assertEqual(cec.saved_target(), SAVED)
         self.assertEqual(cec._file().stat().st_mode & 0o777, 0o600)
         self.assertFalse(config.CONFIG.exists())
         self.adapter.return_value = (DEVICE[0], "/dev/ttyACM7")
@@ -84,7 +84,7 @@ class CecTests(unittest.TestCase):
                                                       call("/dev/ttyACM7", "2.3.0.0")])
         self.assertEqual(self.refresh.call_count, 1)
         self.command("disable")
-        self.assertIsNone(cec._saved())
+        self.assertIsNone(cec.saved_target())
         self.command("shortcut")
         self.assertEqual(self.refresh.call_count, 2)
 
@@ -93,7 +93,7 @@ class CecTests(unittest.TestCase):
         self.upgrade.reset_mock()
         for answers in [("2.0.0.0", ""), ("2.0.0.0", "y", "n"), ("2.0.0.0", "y", "y", "n")]:
             self.command("setup", *answers)
-            self.assertEqual(cec._saved(), SAVED)
+            self.assertEqual(cec.saved_target(), SAVED)
         self.assertEqual(self.worker.call_args_list.count(call(DEVICE[1], "2.0.0.0")), 2)
         self.upgrade.assert_not_called()
 
@@ -101,7 +101,7 @@ class CecTests(unittest.TestCase):
         cec.cec_edid.addresses.return_value = {}
         self.assertEqual(self.command("test", "2.A.0.0", "yes"), 0)
         self.worker.assert_called_with(DEVICE[1], "2.a.0.0")
-        self.assertIsNone(cec._saved())
+        self.assertIsNone(cec.saved_target())
         self.upgrade.assert_not_called()
 
     def test_no_guess_for_multiple_outputs_or_invalid_routes(self):
@@ -110,14 +110,14 @@ class CecTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.command("setup", invalid)
         self.assertTrue(all(c == call() for c in self.worker.call_args_list))
-        self.assertIsNone(cec._saved())
+        self.assertIsNone(cec.saved_target())
 
     def test_usb_change_during_countdown_does_not_send(self):
         self.adapter.side_effect = [DEVICE, ("1-6", DEVICE[1])]
         with self.assertRaisesRegex(RuntimeError, "port changed"):
             self.command("setup", "", "yes")
         self.worker.assert_called_once_with()
-        self.assertIsNone(cec._saved())
+        self.assertIsNone(cec.saved_target())
 
     def test_reject_stale_route_but_allow_temporarily_unavailable_edid(self):
         cec._save(SAVED)
@@ -149,7 +149,7 @@ class CecTests(unittest.TestCase):
         self.upgrade.side_effect = ValueError("Edited")
         with self.assertRaisesRegex(ValueError, "Edited"):
             self.command("setup", "", "y", "y", "y")
-        self.assertIsNone(cec._saved())
+        self.assertIsNone(cec.saved_target())
         self.assertEqual([p.name for p in config.CONFIG.parent.iterdir()], ["startup.lock"])
 
     def test_corrupt_settings_fail_closed_and_allow_disable(self):
@@ -160,7 +160,7 @@ class CecTests(unittest.TestCase):
         self.worker.assert_not_called()
         self.refresh.assert_not_called()
         self.command("disable")
-        self.assertIsNone(cec._saved())
+        self.assertIsNone(cec.saved_target())
 
 
 class DetectionTests(unittest.TestCase):
