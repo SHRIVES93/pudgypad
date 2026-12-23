@@ -469,7 +469,7 @@ export function App({ client, session }: { client: BrowserClient; session: Promi
               <kbd>Tab</kbd> or arrow keys to move <span className="footer-dot">·</span>{' '}
               <kbd>Enter</kbd> to choose
             </span>
-            <span>Controller: D-pad · A select · B back</span>
+            <span>D-pad to move · A to choose or apply · B to cancel or go back</span>
           </footer>
         </div>
       </div>

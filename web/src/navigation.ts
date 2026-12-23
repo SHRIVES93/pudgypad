@@ -79,7 +79,56 @@ export function installNavigation(back: () => void): () => void {
     held = '',
     lastSelect = false,
     lastBack = false;
+  let editing: {
+    field: HTMLSelectElement;
+    option: HTMLOptionElement;
+    hint: HTMLElement;
+  } | null = null;
+  function cancelEdit() {
+    editing?.hint.remove();
+    editing = null;
+  }
+  function showChoice() {
+    if (editing)
+      editing.hint.textContent = `${editing.option.label} · D-pad to choose · A to use · B to cancel`;
+  }
+  function startEdit(field: HTMLSelectElement) {
+    const option =
+      field.selectedOptions[0] ?? field.querySelector<HTMLOptionElement>('option:enabled');
+    if (!option) return;
+    const hint = document.createElement('small');
+    hint.setAttribute('role', 'status');
+    field.after(hint);
+    editing = { field, option, hint };
+    showChoice();
+  }
+  function moveChoice(direction: Direction) {
+    if (!editing) return;
+    const { field, option } = editing;
+    const increment = direction === 'down' || direction === 'right' ? 1 : -1;
+    for (
+      let index = option.index + increment;
+      index >= 0 && index < field.options.length;
+      index += increment
+    ) {
+      const next = field.options[index]!;
+      if (next.matches(':disabled')) continue;
+      editing.option = next;
+      showChoice();
+      return;
+    }
+  }
+  function acceptChoice() {
+    if (!editing) return;
+    const { field, option } = editing;
+    cancelEdit();
+    if (field.contains(option) && !option.matches(':disabled') && !option.selected) {
+      field.selectedIndex = option.index;
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
   function key(event: KeyboardEvent): void {
+    cancelEdit();
     if (event.altKey || event.ctrlKey || event.metaKey || editable(document.activeElement)) return;
     const directions: Record<string, Direction> = {
       ArrowLeft: 'left',
@@ -102,6 +151,15 @@ export function installNavigation(back: () => void): () => void {
         /* Keyboard and pointer remain available. */
       }
       const pad = pads.find((item) => item?.connected && item.mapping === 'standard');
+      if (
+        editing &&
+        (capture ||
+          !pad ||
+          editing.field !== document.activeElement ||
+          editing.field.disabled ||
+          !editing.field.contains(editing.option))
+      )
+        cancelEdit();
       if (capture) {
         resumeOnRelease = true;
         if (!activeDialog()) capture(pads);
@@ -130,30 +188,32 @@ export function installNavigation(back: () => void): () => void {
                 : pressed(15) || x > 0.65
                   ? 'right'
                   : '';
-        if (direction && (held !== direction || now - lastMove > 240)) {
-          if (document.activeElement instanceof HTMLSelectElement) {
-            const select = document.activeElement;
-            select.selectedIndex = Math.max(
-              0,
-              Math.min(
-                select.options.length - 1,
-                select.selectedIndex + (direction === 'down' || direction === 'right' ? 1 : -1),
-              ),
-            );
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-          } else moveFocus(direction);
-          lastMove = now;
-        }
-        held = direction;
         const select = pressed(0),
           goBack = pressed(1);
-        if (select && !lastSelect && document.activeElement instanceof HTMLElement)
-          document.activeElement.click();
         if (goBack && !lastBack) {
-          const dialog = activeDialog();
-          if (dialog) dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
-          else back();
+          if (editing) cancelEdit();
+          else {
+            const dialog = activeDialog();
+            if (dialog) dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+            else back();
+          }
+        } else if (select && !lastSelect) {
+          const active = document.activeElement;
+          if (editing) acceptChoice();
+          else if (active instanceof HTMLSelectElement) startEdit(active);
+          else if (active instanceof HTMLElement) active.click();
+        } else if (
+          !select &&
+          !goBack &&
+          direction &&
+          (held !== direction || now - lastMove > 240)
+        ) {
+          if (editing) moveChoice(direction);
+          else moveFocus(direction);
+          lastMove = now;
         }
+        if (select || goBack) lastMove = now;
+        held = direction;
         lastSelect = select;
         lastBack = goBack;
       } else {
@@ -162,12 +222,16 @@ export function installNavigation(back: () => void): () => void {
         held = '';
       }
     }
+    if (document.hidden) cancelEdit();
     frame = requestAnimationFrame(tick);
   }
   document.addEventListener('keydown', key);
+  document.addEventListener('pointerdown', cancelEdit, true);
   frame = requestAnimationFrame(tick);
   return () => {
     document.removeEventListener('keydown', key);
+    document.removeEventListener('pointerdown', cancelEdit, true);
+    cancelEdit();
     cancelAnimationFrame(frame);
   };
 }

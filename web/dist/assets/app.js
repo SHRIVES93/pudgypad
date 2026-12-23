@@ -20220,7 +20220,51 @@ function captureGamepad(listener) {
 }
 function installNavigation(back) {
     let frame = 0, resumeOnRelease = false, lastMove = 0, held = '', lastSelect = false, lastBack = false;
+    let editing = null;
+    function cancelEdit() {
+        editing?.hint.remove();
+        editing = null;
+    }
+    function showChoice() {
+        if (editing)
+            editing.hint.textContent = `${editing.option.label} · D-pad to choose · A to use · B to cancel`;
+    }
+    function startEdit(field) {
+        const option = field.selectedOptions[0] ?? field.querySelector('option:enabled');
+        if (!option)
+            return;
+        const hint = document.createElement('small');
+        hint.setAttribute('role', 'status');
+        field.after(hint);
+        editing = { field, option, hint };
+        showChoice();
+    }
+    function moveChoice(direction) {
+        if (!editing)
+            return;
+        const { field, option } = editing;
+        const increment = direction === 'down' || direction === 'right' ? 1 : -1;
+        for (let index = option.index + increment; index >= 0 && index < field.options.length; index += increment) {
+            const next = field.options[index];
+            if (next.matches(':disabled'))
+                continue;
+            editing.option = next;
+            showChoice();
+            return;
+        }
+    }
+    function acceptChoice() {
+        if (!editing)
+            return;
+        const { field, option } = editing;
+        cancelEdit();
+        if (field.contains(option) && !option.matches(':disabled') && !option.selected) {
+            field.selectedIndex = option.index;
+            field.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+    }
     function key(event) {
+        cancelEdit();
         if (event.altKey || event.ctrlKey || event.metaKey || editable(document.activeElement))
             return;
         const directions = {
@@ -20247,6 +20291,13 @@ function installNavigation(back) {
                 /* Keyboard and pointer remain available. */
             }
             const pad = pads.find((item) => item?.connected && item.mapping === 'standard');
+            if (editing &&
+                (capture ||
+                    !pad ||
+                    editing.field !== document.activeElement ||
+                    editing.field.disabled ||
+                    !editing.field.contains(editing.option)))
+                cancelEdit();
             if (capture) {
                 resumeOnRelease = true;
                 if (!activeDialog())
@@ -20273,27 +20324,40 @@ function installNavigation(back) {
                             : pressed(15) || x > 0.65
                                 ? 'right'
                                 : '';
-                if (direction && (held !== direction || now - lastMove > 240)) {
-                    if (document.activeElement instanceof HTMLSelectElement) {
-                        const select = document.activeElement;
-                        select.selectedIndex = Math.max(0, Math.min(select.options.length - 1, select.selectedIndex + (direction === 'down' || direction === 'right' ? 1 : -1)));
-                        select.dispatchEvent(new Event('change', { bubbles: true }));
+                const select = pressed(0), goBack = pressed(1);
+                if (goBack && !lastBack) {
+                    if (editing)
+                        cancelEdit();
+                    else {
+                        const dialog = activeDialog();
+                        if (dialog)
+                            dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+                        else
+                            back();
                     }
+                }
+                else if (select && !lastSelect) {
+                    const active = document.activeElement;
+                    if (editing)
+                        acceptChoice();
+                    else if (active instanceof HTMLSelectElement)
+                        startEdit(active);
+                    else if (active instanceof HTMLElement)
+                        active.click();
+                }
+                else if (!select &&
+                    !goBack &&
+                    direction &&
+                    (held !== direction || now - lastMove > 240)) {
+                    if (editing)
+                        moveChoice(direction);
                     else
                         moveFocus(direction);
                     lastMove = now;
                 }
+                if (select || goBack)
+                    lastMove = now;
                 held = direction;
-                const select = pressed(0), goBack = pressed(1);
-                if (select && !lastSelect && document.activeElement instanceof HTMLElement)
-                    document.activeElement.click();
-                if (goBack && !lastBack) {
-                    const dialog = activeDialog();
-                    if (dialog)
-                        dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
-                    else
-                        back();
-                }
                 lastSelect = select;
                 lastBack = goBack;
             }
@@ -20303,12 +20367,17 @@ function installNavigation(back) {
                 held = '';
             }
         }
+        if (document.hidden)
+            cancelEdit();
         frame = requestAnimationFrame(tick);
     }
     document.addEventListener('keydown', key);
+    document.addEventListener('pointerdown', cancelEdit, true);
     frame = requestAnimationFrame(tick);
     return () => {
         document.removeEventListener('keydown', key);
+        document.removeEventListener('pointerdown', cancelEdit, true);
+        cancelEdit();
         cancelAnimationFrame(frame);
     };
 }
@@ -22670,7 +22739,7 @@ function App({ client, session }) {
                                                     ? 'Session ended'
                                                     : 'Waiting for this PC' }), jsxRuntimeExports.jsxs("div", { className: "topbar-actions", children: [jsxRuntimeExports.jsxs("label", { className: "zoom-control", children: [jsxRuntimeExports.jsx("span", { children: "Size" }), jsxRuntimeExports.jsxs("select", { "aria-label": "Interface size", value: zoom, onChange: (event) => setZoom(event.target.value), children: [jsxRuntimeExports.jsx("option", { value: "100", children: "100%" }), jsxRuntimeExports.jsx("option", { value: "125", children: "125%" }), jsxRuntimeExports.jsx("option", { value: "150", children: "150%" }), jsxRuntimeExports.jsx("option", { value: "200", children: "200%" })] })] }), jsxRuntimeExports.jsx("button", { className: "icon-button", "aria-label": "Refresh current state", disabled: refreshing || starting, onClick: () => {
                                                     void refresh();
-                                                }, children: jsxRuntimeExports.jsx(Icon, { name: "refresh", className: refreshing ? 'spin' : '' }) })] })] }), jsxRuntimeExports.jsxs("main", { id: "main", className: "main-content", children: [connection.connection === 'expired' && (jsxRuntimeExports.jsx(Notice, { tone: "warning", title: "Reopen PudgyPad from your launcher.", children: "This tab\u2019s local session has ended. Your setup and pending request IDs are saved; opening the app again reconnects safely." })), error && (jsxRuntimeExports.jsxs("div", { className: "alert error", role: "alert", children: [jsxRuntimeExports.jsx(Icon, { name: "warning" }), jsxRuntimeExports.jsx("span", { children: error }), jsxRuntimeExports.jsx("button", { className: "icon-button", "aria-label": "Dismiss message", onClick: () => setError(null), children: jsxRuntimeExports.jsx(Icon, { name: "close" }) })] })), message && (jsxRuntimeExports.jsxs("div", { className: "alert success", role: "status", children: [jsxRuntimeExports.jsx(Icon, { name: "check" }), jsxRuntimeExports.jsx("span", { children: message }), jsxRuntimeExports.jsx("button", { className: "icon-button", "aria-label": "Dismiss success message", onClick: () => setMessage(null), children: jsxRuntimeExports.jsx(Icon, { name: "close" }) })] })), !starting && (jsxRuntimeExports.jsx(PendingRequests, { state: connection, client: client, refresh: refresh, report: report })), starting ? (jsxRuntimeExports.jsx(Loader, { label: "Getting your controllers and settings ready\u2026" })) : view === 'setup' ? (jsxRuntimeExports.jsx(Wizard, {}, selected?.id || 'new')) : view === 'settings' ? (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [profiles.profiles.some((item) => item.wake_launch) && (jsxRuntimeExports.jsx(Notice, { title: "Controller wake is selected", children: "Your resume helper waits for a linked controller with automatic launch turned on. To restore the usual display and Steam routine, turn off automatic launch for each controller in My controllers \u2192 Edit \u2192 Controller wake & shortcuts." })), jsxRuntimeExports.jsx(SettingsPage, {})] })) : view === 'bluetooth' ? (jsxRuntimeExports.jsx(BluetoothPage, {})) : view === 'history' ? (jsxRuntimeExports.jsx(HistoryPage, {})) : view === 'help' ? (jsxRuntimeExports.jsx(HelpPage, {})) : view === 'controllers' ? (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx(Heading, { eyebrow: "YOUR PLAYERS", title: "A controller for everyone.", actions: jsxRuntimeExports.jsxs("button", { className: "button primary", disabled: !catalog, onClick: () => navigate('setup', null), children: [jsxRuntimeExports.jsx(Icon, { name: "plus" }), "Add a controller"] }), children: "Make each controller easy to find. Keep its setup and test results together." }), jsxRuntimeExports.jsx(ProfileGrid, { profiles: profiles, catalog: catalog, open: (profile) => navigate('setup', profile), edit: setEditing })] })) : (jsxRuntimeExports.jsx(Home, { status: status, profiles: profiles, catalog: catalog, navigate: navigate, edit: setEditing }))] }), jsxRuntimeExports.jsxs("footer", { className: "page-footer", children: [jsxRuntimeExports.jsxs("span", { children: [jsxRuntimeExports.jsx("kbd", { children: "Tab" }), " or arrow keys to move ", jsxRuntimeExports.jsx("span", { className: "footer-dot", children: "\u00B7" }), ' ', jsxRuntimeExports.jsx("kbd", { children: "Enter" }), " to choose"] }), jsxRuntimeExports.jsx("span", { children: "Controller: D-pad \u00B7 A select \u00B7 B back" })] })] })] }), confirmation && (jsxRuntimeExports.jsx(ConfirmDialog, { request: confirmation, onClose: () => setConfirmation(null) }, confirmation.title)), editing && (jsxRuntimeExports.jsx(ProfileEditor, { profile: editing, update: setEditing, catalog: catalog, revision: profiles.revision, canChange: canChange, run: run, refresh: refreshProfiles, close: () => setEditing(null), confirm: setConfirmation })), helpOpen && jsxRuntimeExports.jsx(HelpDialog, { close: () => setHelpOpen(false) })] }));
+                                                }, children: jsxRuntimeExports.jsx(Icon, { name: "refresh", className: refreshing ? 'spin' : '' }) })] })] }), jsxRuntimeExports.jsxs("main", { id: "main", className: "main-content", children: [connection.connection === 'expired' && (jsxRuntimeExports.jsx(Notice, { tone: "warning", title: "Reopen PudgyPad from your launcher.", children: "This tab\u2019s local session has ended. Your setup and pending request IDs are saved; opening the app again reconnects safely." })), error && (jsxRuntimeExports.jsxs("div", { className: "alert error", role: "alert", children: [jsxRuntimeExports.jsx(Icon, { name: "warning" }), jsxRuntimeExports.jsx("span", { children: error }), jsxRuntimeExports.jsx("button", { className: "icon-button", "aria-label": "Dismiss message", onClick: () => setError(null), children: jsxRuntimeExports.jsx(Icon, { name: "close" }) })] })), message && (jsxRuntimeExports.jsxs("div", { className: "alert success", role: "status", children: [jsxRuntimeExports.jsx(Icon, { name: "check" }), jsxRuntimeExports.jsx("span", { children: message }), jsxRuntimeExports.jsx("button", { className: "icon-button", "aria-label": "Dismiss success message", onClick: () => setMessage(null), children: jsxRuntimeExports.jsx(Icon, { name: "close" }) })] })), !starting && (jsxRuntimeExports.jsx(PendingRequests, { state: connection, client: client, refresh: refresh, report: report })), starting ? (jsxRuntimeExports.jsx(Loader, { label: "Getting your controllers and settings ready\u2026" })) : view === 'setup' ? (jsxRuntimeExports.jsx(Wizard, {}, selected?.id || 'new')) : view === 'settings' ? (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [profiles.profiles.some((item) => item.wake_launch) && (jsxRuntimeExports.jsx(Notice, { title: "Controller wake is selected", children: "Your resume helper waits for a linked controller with automatic launch turned on. To restore the usual display and Steam routine, turn off automatic launch for each controller in My controllers \u2192 Edit \u2192 Controller wake & shortcuts." })), jsxRuntimeExports.jsx(SettingsPage, {})] })) : view === 'bluetooth' ? (jsxRuntimeExports.jsx(BluetoothPage, {})) : view === 'history' ? (jsxRuntimeExports.jsx(HistoryPage, {})) : view === 'help' ? (jsxRuntimeExports.jsx(HelpPage, {})) : view === 'controllers' ? (jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [jsxRuntimeExports.jsx(Heading, { eyebrow: "YOUR PLAYERS", title: "A controller for everyone.", actions: jsxRuntimeExports.jsxs("button", { className: "button primary", disabled: !catalog, onClick: () => navigate('setup', null), children: [jsxRuntimeExports.jsx(Icon, { name: "plus" }), "Add a controller"] }), children: "Make each controller easy to find. Keep its setup and test results together." }), jsxRuntimeExports.jsx(ProfileGrid, { profiles: profiles, catalog: catalog, open: (profile) => navigate('setup', profile), edit: setEditing })] })) : (jsxRuntimeExports.jsx(Home, { status: status, profiles: profiles, catalog: catalog, navigate: navigate, edit: setEditing }))] }), jsxRuntimeExports.jsxs("footer", { className: "page-footer", children: [jsxRuntimeExports.jsxs("span", { children: [jsxRuntimeExports.jsx("kbd", { children: "Tab" }), " or arrow keys to move ", jsxRuntimeExports.jsx("span", { className: "footer-dot", children: "\u00B7" }), ' ', jsxRuntimeExports.jsx("kbd", { children: "Enter" }), " to choose"] }), jsxRuntimeExports.jsx("span", { children: "D-pad to move \u00B7 A to choose or apply \u00B7 B to cancel or go back" })] })] })] }), confirmation && (jsxRuntimeExports.jsx(ConfirmDialog, { request: confirmation, onClose: () => setConfirmation(null) }, confirmation.title)), editing && (jsxRuntimeExports.jsx(ProfileEditor, { profile: editing, update: setEditing, catalog: catalog, revision: profiles.revision, canChange: canChange, run: run, refresh: refreshProfiles, close: () => setEditing(null), confirm: setConfirmation })), helpOpen && jsxRuntimeExports.jsx(HelpDialog, { close: () => setHelpOpen(false) })] }));
 }
 function HelpDialog({ close }) {
     const dialog = reactExports.useRef(null);
